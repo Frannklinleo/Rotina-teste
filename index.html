@@ -91,6 +91,7 @@ const Check = makeIcon("Check");
 const MessageSquarePlus = makeIcon("MessageSquarePlus");
 const Save = makeIcon("Save");
 const FileText = makeIcon("FileText");
+const ChevronRight = makeIcon("ChevronRight");
 const Send = makeIcon("Send");
 const X = makeIcon("X");
 const AlertTriangle = makeIcon("AlertTriangle");
@@ -2224,6 +2225,151 @@ function TelaInicialModal({ usuario, onRotina, onAtividades, p, tema }) {
   );
 }
 
+
+// ── Biblioteca de manutenções preventivas ───────────────────────────────────
+function normalizarBusca(t) {
+  return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+// Mostra a descrição preservando quebras de linha; destaca títulos numerados e linhas separadoras
+function DescricaoPreventiva({ texto, p, tema }) {
+  const linhas = String(texto || "").split("\n");
+  return (
+    <div style={{ color: p.texto }}>
+      {linhas.map((ln, i) => {
+        const t = ln.trim();
+        if (t === "") return <div key={i} style={{ height: 10 }} />;
+        if (/^[=\-_*]{5,}$/.test(t)) return <hr key={i} style={{ border: 0, borderTop: `1px solid ${p.borda}`, margin: "10px 0" }} />;
+        const titulo = /^\d+\s+[A-ZÀ-Ú][A-ZÀ-Ú0-9 \/\-\.,()]{2,}$/.test(t);
+        return (
+          <p
+            key={i}
+            style={{
+              fontSize: titulo ? 17 : 16,
+              lineHeight: 1.65,
+              fontWeight: titulo ? 700 : 400,
+              color: titulo ? tema.accent : p.texto,
+              whiteSpace: "pre-wrap",
+              overflowWrap: "anywhere",
+              marginTop: titulo ? 8 : 0,
+            }}
+          >
+            {ln}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function PaginaPreventivas({ p, tema }) {
+  const [dados, setDados] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState(null);
+  const [busca, setBusca] = useState("");
+  const [aberta, setAberta] = useState(null);
+
+  useEffect(() => {
+    let cancelado = false;
+    fetch("preventivas.json")
+      .then((r) => {
+        if (!r.ok) throw new Error(`Não foi possível carregar a biblioteca (${r.status}). Confira se o arquivo preventivas.json foi enviado ao GitHub.`);
+        return r.json();
+      })
+      .then((j) => { if (!cancelado) { setDados(j); setCarregando(false); } })
+      .catch((e) => { if (!cancelado) { setErro(e && e.message ? e.message : "Falha ao carregar a biblioteca."); setCarregando(false); } });
+    return () => { cancelado = true; };
+  }, []);
+
+  const termo = normalizarBusca(busca).trim();
+  const palavras = termo === "" ? [] : termo.split(/\s+/);
+  const filtradas = dados.filter((d) => {
+    if (palavras.length === 0) return true;
+    const t = normalizarBusca(d.titulo);
+    return palavras.every((w) => t.indexOf(w) >= 0);
+  });
+
+  return (
+    <div className="pb-24">
+      <div className="sticky top-0 z-10 -mx-1 px-1 pb-3 pt-1" style={{ background: p.fundo }}>
+        <div className="flex items-center gap-2 rounded-2xl px-3.5 py-3" style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: "0 2px 10px rgba(0,0,0,0.05)" }}>
+          <ScanLine size={18} color={tema.accent} />
+          <input
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            placeholder="Buscar preventiva pelo título…"
+            className="min-w-0 flex-1 bg-transparent text-[15px] outline-none"
+            style={{ color: p.texto }}
+            autoComplete="off"
+          />
+          {busca !== "" && (
+            <button onClick={() => setBusca("")} style={{ color: p.textoSecundario }} aria-label="Limpar busca"><X size={18} /></button>
+          )}
+        </div>
+        {!carregando && !erro && (
+          <div className="mt-2 px-1 font-mono text-[11px] uppercase tracking-wider" style={{ color: p.textoTerciario }}>
+            {filtradas.length} de {dados.length} preventivas
+          </div>
+        )}
+      </div>
+
+      {carregando && <p className="text-[13px]" style={{ color: p.textoSecundario }}>Carregando biblioteca…</p>}
+      {erro && <p className="text-[13px]" style={{ color: "#DC2626" }}>{erro}</p>}
+      {!carregando && !erro && filtradas.length === 0 && (
+        <p className="py-8 text-center text-[13px]" style={{ color: p.textoSecundario }}>Nenhuma preventiva encontrada para "{busca}".</p>
+      )}
+
+      <div className="flex flex-col gap-2">
+        {filtradas.map((d) => (
+          <button
+            key={d.id}
+            onClick={() => setAberta(d)}
+            className="flex items-center gap-3 rounded-2xl px-4 py-3.5 text-left active:scale-[0.99]"
+            style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: "0 1px 4px rgba(0,0,0,0.04)" }}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-[14px] font-semibold leading-snug" style={{ color: p.texto, overflowWrap: "anywhere" }}>{d.titulo}</div>
+              <div className="mt-1 flex items-center gap-2 text-[11px]" style={{ color: p.textoSecundario }}>
+                <span>{d.tipo}</span>
+                {d.loto && (
+                  <span className="rounded px-1.5 py-0.5 text-[10px] font-bold text-white" style={{ background: "#DC2626" }}>LOTO</span>
+                )}
+              </div>
+            </div>
+            <ChevronRight size={18} color={p.textoTerciario} />
+          </button>
+        ))}
+      </div>
+
+      {aberta && (
+        <div className="fixed inset-0 z-[70] flex flex-col" style={{ background: p.fundo, color: p.texto }}>
+          <div className="shrink-0 px-4 pb-3 pt-4" style={{ background: p.superficie, borderBottom: `1px solid ${p.borda}` }}>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span className="rounded px-1.5 py-0.5 font-semibold" style={{ background: tema.accentSoft, color: tema.accent, border: `1px solid ${tema.accentBorder}` }}>{aberta.tipo}</span>
+                  <span className="rounded px-1.5 py-0.5 font-bold" style={aberta.loto ? { background: "#DC2626", color: "#FFFFFF" } : { background: p.superficieAlt, color: p.textoSecundario, border: `1px solid ${p.borda}` }}>
+                    LOTO obrigatório: {aberta.loto ? "SIM" : "não"}
+                  </span>
+                </div>
+                <h2 className="text-[14px] font-bold leading-snug" style={{ overflowWrap: "anywhere" }}>{aberta.titulo}</h2>
+                <div className="mt-0.5 text-[10px]" style={{ color: p.textoTerciario }}>
+                  Modificado por {aberta.por || "—"} · {aberta.data || "—"}
+                </div>
+              </div>
+              <button onClick={() => setAberta(null)} className="shrink-0 rounded-full p-1.5" style={{ background: p.superficieAlt, color: p.texto }} aria-label="Fechar"><X size={20} /></button>
+            </div>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+            <div className="mb-3 font-mono text-[11px] font-medium uppercase tracking-wider" style={{ color: p.textoTerciario }}>Descrição</div>
+            <DescricaoPreventiva texto={aberta.descricao} p={p} tema={tema} />
+            <div style={{ height: 40 }} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function MenuLateral({ aberto, onFechar, paginaAtual, onNavegar, usuario, tema, p, onSair }) {
   const [confirmandoSaida, setConfirmandoSaida] = useState(false);
 
@@ -2231,6 +2377,7 @@ function MenuLateral({ aberto, onFechar, paginaAtual, onNavegar, usuario, tema, 
     { id: "checklist", icon: ClipboardList, label: "Checklist" },
     { id: "perfil",    icon: Settings2,     label: "Meu perfil" },
     { id: "atividades", icon: Camera,       label: "Registro de atividades" },
+    { id: "preventivas", icon: FileText,    label: "Preventivas" },
     { id: "dashboard", icon: ScanLine,      label: "Dashboard" },
   ];
 
@@ -6200,13 +6347,14 @@ ${reportText}`;
                 className="font-mono text-[11px] font-medium uppercase tracking-wider transition-colors duration-300"
                 style={{ color: tema.accent }}
               >
-                {pagina === "checklist" ? `Rotina — ${rotinaAtual.label}` : pagina === "perfil" ? "Meu perfil" : pagina === "atividades" ? "Registro de atividades" : "Dashboard"}
+                {pagina === "checklist" ? `Rotina — ${rotinaAtual.label}` : pagina === "perfil" ? "Meu perfil" : pagina === "atividades" ? "Registro de atividades" : pagina === "preventivas" ? "Preventivas" : "Dashboard"}
               </div>
               <h1 className="text-[18px] font-bold leading-tight" style={{ color: p.texto }}>
                 {pagina === "checklist"
                   ? (usuario ? `${saudacao}, ${usuario.nome}!` : "Checklist")
                   : pagina === "perfil" ? (usuario ? usuario.nome + " " + usuario.sobrenome : "Perfil")
                   : pagina === "atividades" ? "Biblioteca antes/depois"
+                  : pagina === "preventivas" ? "Biblioteca de preventivas"
                   : "Métricas gerais"}
               </h1>
               <p className="mt-0.5 text-[12px]" style={{ color: p.textoTerciario }}>
@@ -6275,6 +6423,10 @@ ${reportText}`;
         )}
 
         {/* Telas */}
+        {pagina === "preventivas" && (
+          <PaginaPreventivas p={p} tema={tema} />
+        )}
+
         {pagina === "atividades" && usuario && (
           <PaginaAtividades usuario={usuario} p={p} tema={tema} />
         )}
