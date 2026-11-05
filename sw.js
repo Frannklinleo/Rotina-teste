@@ -1,4 +1,4 @@
-const CACHE_VERSION = "v13";
+const CACHE_VERSION = "v14";
 const CACHE_NAME = `rotina-manutencao-${CACHE_VERSION}`;
 const URLS_TO_CACHE = ["./", "./index.html", "./manifest.json"];
 

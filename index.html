@@ -1003,11 +1003,24 @@ async function sincronizarConfigRotinas() {
   localStorage.setItem(CHAVE_CONFIG_CACHE, JSON.stringify(cache));
   return linhas || [];
 }
-async function adminPublicarConfig(login, pin, tipo, areas, nota) {
+async function adminPublicarConfig(login, pin, tipo, conteudo, nota) {
   return supaFetch("/rpc/admin_publicar_config", {
     method: "POST",
-    body: JSON.stringify({ p_login: login, p_pin: pin, p_tipo: tipo, p_conteudo: { areas: serializarAreas(areas) }, p_nota: nota || null }),
+    body: JSON.stringify({ p_login: login, p_pin: pin, p_tipo: tipo, p_conteudo: conteudo, p_nota: nota || null }),
   });
+}
+async function adminVerificar(login, pin) {
+  const r = await supaFetch("/rpc/admin_verificar", { method: "POST", body: JSON.stringify({ p_login: login, p_pin: pin }) });
+  return r === true;
+}
+async function adminSalvarRascunho(login, pin, tipo, conteudo) {
+  return supaFetch("/rpc/admin_salvar_rascunho", { method: "POST", body: JSON.stringify({ p_login: login, p_pin: pin, p_tipo: tipo, p_conteudo: conteudo }) });
+}
+async function adminListarConfig() {
+  return supaFetch("/config_rotinas?select=*");
+}
+async function adminHistorico(tipo) {
+  return supaFetch(`/config_historico?tipo_rotina=eq.${tipo}&select=id,versao,conteudo,nota,publicado_por,publicado_em&order=versao.desc&limit=15`);
 }
 
 // Um item de checklist pode ser uma string simples (checkbox) ou um objeto
@@ -1079,11 +1092,16 @@ function chaveAtividades(d) {
   return `atividades:${yyyy}-${mm}-${dd}`;
 }
 
+function uidsDe(a) {
+  return Array.isArray(a.uids) && a.uids.length === a.itens.length ? a.uids : a.itens.map((_, i) => "L" + i);
+}
+
 function estadoInicial(areas) {
   const initial = {};
   areas.forEach((a) => {
     initial[a.id] = {
       checkedItems: new Array(a.itens.length).fill(false),
+      itemUids: uidsDe(a),
       valores: {},
       comentario: "",
       isAnomalia: null, // null = ainda não perguntado, true/false = resposta do usuário
@@ -1103,10 +1121,18 @@ function sanitizarStatus(raw, areas) {
     const salvo = raw[a.id];
     if (!salvo || typeof salvo !== "object") return;
     const checkedItemsSalvos = Array.isArray(salvo.checkedItems) ? salvo.checkedItems : [];
-    const checkedItems = a.itens.map((_, idx) => !!checkedItemsSalvos[idx]);
+    // O progresso salvo é remapeado pelo código fixo de cada check (uid), não pela posição
+    const uidsSalvos = Array.isArray(salvo.itemUids) && salvo.itemUids.length === checkedItemsSalvos.length
+      ? salvo.itemUids
+      : checkedItemsSalvos.map((_, i) => "L" + i);
+    const mapaMarcados = {};
+    uidsSalvos.forEach((u, i) => { mapaMarcados[u] = !!checkedItemsSalvos[i]; });
+    const uidsAtuais = uidsDe(a);
+    const checkedItems = a.itens.map((_, idx) => !!mapaMarcados[uidsAtuais[idx]]);
     const valoresSalvos = salvo.valores && typeof salvo.valores === "object" ? salvo.valores : {};
     base[a.id] = {
       checkedItems,
+      itemUids: uidsAtuais,
       valores: { ...valoresSalvos },
       comentario: typeof salvo.comentario === "string" ? salvo.comentario : "",
       isAnomalia: typeof salvo.isAnomalia === "boolean" ? salvo.isAnomalia : null,
@@ -2673,109 +2699,514 @@ function PaginaPreventivas({ p, tema }) {
 }
 
 
-// ── Administração (Fase 1: status e publicação da configuração) ─────────────
+// ── Administração: editor de áreas e checks (rascunho -> publicar) ──────────
+function novoUid() { return "N" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); }
+function normalizarArea(a) {
+  const itens = Array.isArray(a.itens) ? a.itens : [];
+  const uids = Array.isArray(a.uids) && a.uids.length === itens.length ? a.uids : itens.map((_, i) => "L" + i);
+  return {
+    ...a,
+    itens: itens,
+    uids: uids,
+    descricoes: a.descricoes && typeof a.descricoes === "object" ? a.descricoes : {},
+    arquivados: Array.isArray(a.arquivados) ? a.arquivados : [],
+  };
+}
+function normalizarConteudo(c) {
+  return {
+    areas: c && Array.isArray(c.areas) ? c.areas.map(normalizarArea) : [],
+    areasArquivadas: c && Array.isArray(c.areasArquivadas) ? c.areasArquivadas.map(normalizarArea) : [],
+  };
+}
+function rotuloItem(it) { return typeof it === "string" ? it : (it && it.label) || ""; }
+function trocarRotulo(it, texto) { return typeof it === "string" ? texto : { ...it, label: texto }; }
+function mover(arr, i, dir) {
+  const j = i + dir;
+  if (j < 0 || j >= arr.length) return arr;
+  const nova = arr.slice();
+  const tmp = nova[i];
+  nova[i] = nova[j];
+  nova[j] = tmp;
+  return nova;
+}
+function contarChecks(c) {
+  return c.areas.reduce((acc, a) => acc + a.itens.length, 0);
+}
+
 function PaginaAdmin({ usuario, p, tema }) {
+  const [pinDigitado, setPinDigitado] = useState("");
+  const [pinOk, setPinOk] = useState(null);
+  const [verificando, setVerificando] = useState(false);
   const [linhas, setLinhas] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState(null);
-  const [pin, setPin] = useState("");
-  const [publicando, setPublicando] = useState(null);
   const [msg, setMsg] = useState(null);
+  const [tipo, setTipo] = useState("mecanica");
+  const [draft, setDraft] = useState(null);
+  const [areaSel, setAreaSel] = useState(null);
+  const [descAbertas, setDescAbertas] = useState({});
+  const [previaAberta, setPreviaAberta] = useState(false);
+  const [previaArea, setPreviaArea] = useState(null);
+  const [publicarAberto, setPublicarAberto] = useState(false);
+  const [nota, setNota] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const [historico, setHistorico] = useState(null);
+  const [novaAreaNome, setNovaAreaNome] = useState("");
+  const [novoCheck, setNovoCheck] = useState("");
 
   async function carregar() {
     setCarregando(true);
     setErro(null);
     try {
-      setLinhas(await sincronizarConfigRotinas());
+      await sincronizarConfigRotinas();
+      setLinhas(await adminListarConfig());
     } catch (e) {
-      setErro(e && e.message ? e.message : "Falha ao consultar o banco. O SQL da Fase 1 já foi executado?");
+      setErro(e && e.message ? e.message : "Falha ao consultar o banco. O SQL das fases 1 e 2 já foi executado?");
     }
     setCarregando(false);
   }
   useEffect(() => { carregar(); }, []);
 
+  const linhaTipo = linhas.find((l) => l.tipo_rotina === tipo);
+  const base = linhaTipo && linhaTipo.publicado
+    ? normalizarConteudo(linhaTipo.publicado)
+    : normalizarConteudo({ areas: serializarAreas(ROTINAS[tipo].areas) });
+
+  useEffect(() => {
+    let inicial = null;
+    try {
+      const local = localStorage.getItem("admin_rascunho_" + tipo);
+      if (local) inicial = normalizarConteudo(JSON.parse(local));
+    } catch (e) {
+      console.warn("Rascunho local inválido:", e);
+    }
+    if (!inicial && linhaTipo && linhaTipo.rascunho) inicial = normalizarConteudo(linhaTipo.rascunho);
+    setDraft(inicial || base);
+    setAreaSel(null);
+    setHistorico(null);
+  }, [tipo, linhas]);
+
+  const sujo = !!draft && JSON.stringify(draft) !== JSON.stringify(base);
+  useEffect(() => {
+    if (!draft) return;
+    try {
+      if (sujo) localStorage.setItem("admin_rascunho_" + tipo, JSON.stringify(draft));
+      else localStorage.removeItem("admin_rascunho_" + tipo);
+    } catch (e) {
+      console.warn("Não foi possível guardar o rascunho local:", e);
+    }
+  }, [draft, sujo, tipo]);
+
   if (!usuario || usuario.role !== "admin") {
     return <p className="text-[13px]" style={{ color: p.textoSecundario }}>Acesso restrito a administradores.</p>;
   }
 
-  async function publicar(tipo) {
-    setMsg(null);
+  const campo = { background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}` };
+  const cartao = { background: p.superficie, border: `1px solid ${p.borda}` };
+
+  async function desbloquear() {
     setErro(null);
-    if (!/^\d{4}$/.test(pin)) { setErro("Digite seu PIN de 4 dígitos para confirmar."); return; }
-    setPublicando(tipo);
+    if (!/^\d{4}$/.test(pinDigitado)) { setErro("Digite seu PIN de 4 dígitos."); return; }
+    setVerificando(true);
     try {
-      const versao = await adminPublicarConfig(usuario.login, pin, tipo, ROTINAS[tipo].areas, "Publicação pelo painel");
+      const ok = await adminVerificar(usuario.login, pinDigitado);
+      if (ok) { setPinOk(pinDigitado); setPinDigitado(""); }
+      else setErro("PIN incorreto ou usuário sem permissão de administrador.");
+    } catch (e) {
+      setErro(e && e.message ? e.message : "Falha ao verificar o PIN. O SQL da Fase 2 já foi executado?");
+    }
+    setVerificando(false);
+  }
+
+  function editarArea(id, fn) {
+    setDraft((d) => ({ ...d, areas: d.areas.map((a) => (a.id === id ? fn(a) : a)) }));
+  }
+  function addArea() {
+    const nome = novaAreaNome.trim();
+    if (!nome) return;
+    const todos = draft.areas.concat(draft.areasArquivadas);
+    const novoId = todos.reduce((m, a) => Math.max(m, a.id), 0) + 1;
+    setDraft((d) => ({ ...d, areas: d.areas.concat([{ id: novoId, nome: nome, icon: "ClipboardList", itens: [], uids: [], descricoes: {}, arquivados: [] }]) }));
+    setNovaAreaNome("");
+    setAreaSel(novoId);
+  }
+  function arquivarArea(id) {
+    setDraft((d) => {
+      const alvo = d.areas.find((a) => a.id === id);
+      return { ...d, areas: d.areas.filter((a) => a.id !== id), areasArquivadas: d.areasArquivadas.concat([alvo]) };
+    });
+    setAreaSel(null);
+  }
+  function restaurarArea(id) {
+    setDraft((d) => {
+      const alvo = d.areasArquivadas.find((a) => a.id === id);
+      return { ...d, areasArquivadas: d.areasArquivadas.filter((a) => a.id !== id), areas: d.areas.concat([alvo]) };
+    });
+  }
+  function addCheck(areaId) {
+    const texto = novoCheck.trim();
+    if (!texto) return;
+    editarArea(areaId, (a) => ({ ...a, itens: a.itens.concat([texto]), uids: a.uids.concat([novoUid()]) }));
+    setNovoCheck("");
+  }
+  function arquivarCheck(areaId, i) {
+    editarArea(areaId, (a) => {
+      const uid = a.uids[i];
+      return {
+        ...a,
+        itens: a.itens.filter((_, k) => k !== i),
+        uids: a.uids.filter((_, k) => k !== i),
+        arquivados: a.arquivados.concat([{ item: a.itens[i], uid: uid, descricao: a.descricoes[uid] || "" }]),
+      };
+    });
+  }
+  function restaurarCheck(areaId, j) {
+    editarArea(areaId, (a) => {
+      const alvo = a.arquivados[j];
+      const desc = Object.assign({}, a.descricoes);
+      if (alvo.descricao) desc[alvo.uid] = alvo.descricao;
+      return { ...a, itens: a.itens.concat([alvo.item]), uids: a.uids.concat([alvo.uid]), descricoes: desc, arquivados: a.arquivados.filter((_, k) => k !== j) };
+    });
+  }
+
+  async function salvarRascunho() {
+    setOcupado(true); setErro(null); setMsg(null);
+    try {
+      await adminSalvarRascunho(usuario.login, pinOk, tipo, draft);
+      setMsg("Rascunho salvo no banco.");
+      await carregar();
+    } catch (e) {
+      setErro(e && e.message ? e.message : "Falha ao salvar o rascunho.");
+    }
+    setOcupado(false);
+  }
+  async function publicar() {
+    setOcupado(true); setErro(null); setMsg(null);
+    try {
+      const versao = await adminPublicarConfig(usuario.login, pinOk, tipo, draft, nota.trim() || "Publicação pelo painel");
+      try { localStorage.removeItem("admin_rascunho_" + tipo); } catch (e) { console.warn(e); }
+      setPublicarAberto(false);
+      setNota("");
       setMsg(`${ROTINAS[tipo].label}: versão ${versao} publicada. Os aparelhos recebem na próxima abertura do app.`);
-      setPin("");
       await carregar();
     } catch (e) {
       setErro(e && e.message ? e.message : "Falha ao publicar.");
     }
-    setPublicando(null);
+    setOcupado(false);
+  }
+  async function abrirHistorico() {
+    setErro(null);
+    try { setHistorico(await adminHistorico(tipo)); }
+    catch (e) { setErro(e && e.message ? e.message : "Falha ao carregar o histórico."); }
+  }
+  function descartar() {
+    try { localStorage.removeItem("admin_rascunho_" + tipo); } catch (e) { console.warn(e); }
+    setDraft(base);
+    setAreaSel(null);
+    setMsg("Alterações descartadas.");
   }
 
-  const cache = lerCacheConfig();
-  const campo = { background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}` };
+  // ── tela de desbloqueio ──
+  if (!pinOk) {
+    return (
+      <div className="pb-24">
+        <p className="mb-4 text-[13px] leading-relaxed" style={{ color: p.textoSecundario }}>
+          Área restrita. Confirme seu PIN de administrador para editar as rotinas.
+        </p>
+        <div className="rounded-2xl p-4" style={cartao}>
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            value={pinDigitado}
+            onChange={(e) => setPinDigitado(e.target.value.replace(/\D/g, ""))}
+            placeholder="PIN de 4 dígitos"
+            className="mb-3 w-full rounded-xl px-3 py-2.5 text-[15px] tracking-widest outline-none"
+            style={campo}
+          />
+          {erro && <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erro}</p>}
+          <button onClick={desbloquear} disabled={verificando} className="w-full rounded-xl py-3 text-[14px] font-semibold" style={{ background: tema.gradient, color: "#FFFFFF", opacity: verificando ? 0.7 : 1 }}>
+            {verificando ? "Verificando…" : "Desbloquear"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const areaAtual = areaSel !== null && draft ? draft.areas.find((a) => a.id === areaSel) : null;
 
   return (
-    <div className="pb-24">
-      <p className="mb-4 text-[13px] leading-relaxed" style={{ color: p.textoSecundario }}>
-        Aqui você acompanha a configuração das rotinas. A primeira publicação envia as áreas e checks que já existem no app para o banco, sem mudar nada para os técnicos.
-      </p>
+    <div className="pb-32">
+      {/* seletor de rotina */}
+      <div className="mb-3 flex gap-2">
+        {["mecanica", "eletrica", "startup"].map((t) => (
+          <button
+            key={t}
+            onClick={() => setTipo(t)}
+            className="flex-1 rounded-xl py-2.5 text-[13px] font-semibold"
+            style={tipo === t ? { background: tema.accent, color: "#FFFFFF" } : campo}
+          >
+            {ROTINAS[t].label}
+          </button>
+        ))}
+      </div>
 
-      <div className="mb-4 rounded-2xl p-4" style={{ background: p.superficie, border: `1px solid ${p.borda}` }}>
-        <div className="mb-2 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Confirme com seu PIN de administrador</div>
-        <input
-          type="password"
-          inputMode="numeric"
-          maxLength={4}
-          value={pin}
-          onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
-          placeholder="PIN de 4 dígitos"
-          className="w-full rounded-xl px-3 py-2.5 text-[15px] tracking-widest outline-none"
-          style={campo}
-        />
+      <div className="mb-3 flex items-center justify-between gap-2 text-[11px]" style={{ color: p.textoSecundario }}>
+        <span>
+          {linhaTipo ? `Publicada: v${linhaTipo.versao} por ${linhaTipo.publicado_por || "—"}` : "Ainda não publicada no banco"}
+        </span>
+        {sujo && <span className="rounded px-1.5 py-0.5 font-bold" style={{ background: "rgba(234,138,30,0.15)", color: "#EA8A1E" }}>alterações não publicadas</span>}
       </div>
 
       {erro && <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erro}</p>}
       {msg && <p className="mb-3 text-[13px]" style={{ color: "#16A34A" }}>{msg}</p>}
       {carregando && <p className="mb-3 text-[13px]" style={{ color: p.textoSecundario }}>Consultando o banco…</p>}
 
-      <div className="flex flex-col gap-3">
-        {["mecanica", "eletrica", "startup"].map((tipo) => {
-          const rot = ROTINAS[tipo];
-          const noBanco = linhas.find((l) => l.tipo_rotina === tipo);
-          const emUso = cache[tipo];
-          const totalAreas = rot.areas.length;
-          const totalItens = totalItensDe(rot.areas);
-          return (
-            <div key={tipo} className="rounded-2xl p-4" style={{ background: p.superficie, border: `1px solid ${p.borda}` }}>
-              <div className="mb-1 flex items-center justify-between">
-                <span className="text-[15px] font-semibold">{rot.label}</span>
-                <span className="rounded px-1.5 py-0.5 text-[10px] font-bold" style={noBanco ? { background: "rgba(22,163,74,0.12)", color: "#16A34A" } : { background: p.superficieAlt, color: p.textoSecundario, border: `1px solid ${p.borda}` }}>
-                  {noBanco ? `banco v${noBanco.versao}` : "só no app"}
-                </span>
-              </div>
-              <p className="text-[12px]" style={{ color: p.textoSecundario }}>
-                Neste aparelho: {totalAreas} áreas · {totalItens} checks · fonte: {emUso ? `banco v${emUso.versao}` : "embutida no app"}
-              </p>
-              {noBanco && (
-                <p className="mt-0.5 text-[11px]" style={{ color: p.textoTerciario }}>
-                  Publicada por {noBanco.publicado_por || "—"} em {isoParaBR(noBanco.publicado_em)}
-                </p>
-              )}
-              <button
-                onClick={() => publicar(tipo)}
-                disabled={publicando !== null || totalAreas === 0}
-                className="mt-3 w-full rounded-xl py-2.5 text-[13px] font-semibold"
-                style={totalAreas === 0 ? { ...campo, opacity: 0.5 } : { background: tema.gradient, color: "#FFFFFF", opacity: publicando === tipo ? 0.7 : 1 }}
-              >
-                {totalAreas === 0 ? "Sem áreas para publicar" : publicando === tipo ? "Publicando…" : noBanco ? "Republicar configuração deste aparelho" : "Publicar no banco"}
-              </button>
+      {draft && !areaAtual && (
+        <>
+          <div className="mb-3 flex gap-2">
+            <button onClick={() => { setPreviaArea(null); setPreviaAberta(true); }} className="flex-1 rounded-xl py-2.5 text-[12px] font-semibold" style={campo}>Prévia para o técnico</button>
+            <button onClick={abrirHistorico} className="flex-1 rounded-xl py-2.5 text-[12px] font-semibold" style={campo}>Histórico de versões</button>
+          </div>
+
+          <div className="mb-2 font-mono text-[11px] font-medium uppercase tracking-wider" style={{ color: p.textoTerciario }}>
+            Áreas ({draft.areas.length}) · {contarChecks(draft)} checks
+          </div>
+          {draft.areas.length === 0 && (
+            <p className="mb-3 text-[13px]" style={{ color: p.textoSecundario }}>Nenhuma área ainda. Crie a primeira abaixo.</p>
+          )}
+          <div className="mb-4 flex flex-col gap-2">
+            {draft.areas.map((a, i) => {
+              const Ico = REGISTRO_ICONES[a.icon] || ClipboardList;
+              return (
+                <div key={a.id} className="flex items-center gap-2 rounded-2xl p-3" style={cartao}>
+                  <button onClick={() => setAreaSel(a.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl" style={{ background: tema.accentSoft, border: `1px solid ${tema.accentBorder}` }}>
+                      <Ico size={18} color={tema.accent} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-[14px] font-semibold">{a.nome}</span>
+                      <span className="block text-[11px]" style={{ color: p.textoSecundario }}>{a.itens.length} checks</span>
+                    </span>
+                  </button>
+                  <button onClick={() => setDraft((d) => ({ ...d, areas: mover(d.areas, i, -1) }))} disabled={i === 0} className="rounded-lg p-2" style={{ ...campo, opacity: i === 0 ? 0.35 : 1 }} aria-label="Subir"><ChevronLeft size={16} style={{ transform: "rotate(90deg)" }} /></button>
+                  <button onClick={() => setDraft((d) => ({ ...d, areas: mover(d.areas, i, 1) }))} disabled={i === draft.areas.length - 1} className="rounded-lg p-2" style={{ ...campo, opacity: i === draft.areas.length - 1 ? 0.35 : 1 }} aria-label="Descer"><ChevronRight size={16} style={{ transform: "rotate(90deg)" }} /></button>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="mb-5 flex gap-2">
+            <input value={novaAreaNome} onChange={(e) => setNovaAreaNome(e.target.value)} placeholder="Nome da nova área" className="min-w-0 flex-1 rounded-xl px-3 py-2.5 text-[14px] outline-none" style={campo} />
+            <button onClick={addArea} className="flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-[13px] font-semibold" style={{ background: tema.gradient, color: "#FFFFFF" }}>
+              <PlusCircleIcon size={16} /> Criar
+            </button>
+          </div>
+
+          {draft.areasArquivadas.length > 0 && (
+            <div className="mb-4">
+              <div className="mb-2 font-mono text-[11px] font-medium uppercase tracking-wider" style={{ color: p.textoTerciario }}>Áreas arquivadas</div>
+              {draft.areasArquivadas.map((a) => (
+                <div key={a.id} className="mb-2 flex items-center justify-between rounded-xl px-3 py-2.5" style={campo}>
+                  <span className="min-w-0 truncate text-[13px]">{a.nome}</span>
+                  <button onClick={() => restaurarArea(a.id)} className="text-[12px] font-semibold" style={{ color: tema.accent }}>Restaurar</button>
+                </div>
+              ))}
             </div>
-          );
-        })}
-      </div>
+          )}
+
+          {historico && (
+            <div className="mb-4 rounded-2xl p-3" style={cartao}>
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[13px] font-semibold">Versões publicadas</span>
+                <button onClick={() => setHistorico(null)} style={{ color: p.textoSecundario }}><X size={16} /></button>
+              </div>
+              {historico.length === 0 && <p className="text-[12px]" style={{ color: p.textoSecundario }}>Nenhuma versão ainda.</p>}
+              {historico.map((h) => (
+                <div key={h.id} className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2" style={campo}>
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold">v{h.versao} · {isoParaBR(h.publicado_em)}</div>
+                    <div className="truncate text-[11px]" style={{ color: p.textoSecundario }}>{h.publicado_por || "—"}{h.nota ? ` · ${h.nota}` : ""}</div>
+                  </div>
+                  <button
+                    onClick={() => { setDraft(normalizarConteudo(h.conteudo)); setHistorico(null); setAreaSel(null); setMsg(`Versão ${h.versao} carregada no rascunho. Revise e publique para aplicar.`); }}
+                    className="shrink-0 text-[12px] font-semibold"
+                    style={{ color: tema.accent }}
+                  >
+                    Restaurar
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {draft && areaAtual && (
+        <>
+          <button onClick={() => setAreaSel(null)} className="mb-3 flex items-center gap-1 text-[13px] font-semibold" style={{ color: tema.accent }}>
+            <ChevronLeft size={16} /> Voltar às áreas
+          </button>
+          <div className="mb-3 rounded-2xl p-4" style={cartao}>
+            <div className="mb-1 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Nome da área</div>
+            <input value={areaAtual.nome} onChange={(e) => editarArea(areaAtual.id, (a) => ({ ...a, nome: e.target.value }))} className="mb-3 w-full rounded-xl px-3 py-2.5 text-[15px] font-semibold outline-none" style={campo} />
+            <div className="mb-1 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Ícone</div>
+            <div className="grid grid-cols-6 gap-2">
+              {Object.keys(REGISTRO_ICONES).map((nome) => {
+                const Ico = REGISTRO_ICONES[nome];
+                const ativo = areaAtual.icon === nome;
+                return (
+                  <button key={nome} onClick={() => editarArea(areaAtual.id, (a) => ({ ...a, icon: nome }))} className="flex aspect-square items-center justify-center rounded-xl" style={ativo ? { background: tema.accent } : campo} aria-label={nome}>
+                    <Ico size={18} color={ativo ? "#FFFFFF" : p.texto} />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="mb-2 font-mono text-[11px] font-medium uppercase tracking-wider" style={{ color: p.textoTerciario }}>
+            Checks ({areaAtual.itens.length})
+          </div>
+          <div className="mb-3 flex flex-col gap-2">
+            {areaAtual.itens.map((it, i) => {
+              const uid = areaAtual.uids[i];
+              const equip = typeof it !== "string";
+              const aberta = !!descAbertas[uid];
+              return (
+                <div key={uid} className="rounded-2xl p-3" style={cartao}>
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold" style={{ background: tema.accentSoft, color: tema.accent }}>{i + 1}</span>
+                    {equip && (
+                      <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold" style={{ background: p.superficieAlt, color: p.textoSecundario, border: `1px solid ${p.borda}` }}>
+                        equipamento · {Array.isArray(it.campos) ? it.campos.length : 0} campos
+                      </span>
+                    )}
+                    <span className="flex-1" />
+                    <button onClick={() => editarArea(areaAtual.id, (a) => ({ ...a, itens: mover(a.itens, i, -1), uids: mover(a.uids, i, -1) }))} disabled={i === 0} className="rounded-lg p-1.5" style={{ ...campo, opacity: i === 0 ? 0.35 : 1 }} aria-label="Subir"><ChevronLeft size={14} style={{ transform: "rotate(90deg)" }} /></button>
+                    <button onClick={() => editarArea(areaAtual.id, (a) => ({ ...a, itens: mover(a.itens, i, 1), uids: mover(a.uids, i, 1) }))} disabled={i === areaAtual.itens.length - 1} className="rounded-lg p-1.5" style={{ ...campo, opacity: i === areaAtual.itens.length - 1 ? 0.35 : 1 }} aria-label="Descer"><ChevronRight size={14} style={{ transform: "rotate(90deg)" }} /></button>
+                    <button onClick={() => arquivarCheck(areaAtual.id, i)} className="rounded-lg p-1.5" style={{ background: "rgba(220,38,38,0.1)", color: "#DC2626" }} aria-label="Arquivar check"><Trash2 size={14} /></button>
+                  </div>
+                  <textarea
+                    value={rotuloItem(it)}
+                    onChange={(e) => editarArea(areaAtual.id, (a) => ({ ...a, itens: a.itens.map((x, k) => (k === i ? trocarRotulo(x, e.target.value) : x)) }))}
+                    rows={2}
+                    className="w-full rounded-xl px-3 py-2 text-[14px] outline-none"
+                    style={campo}
+                  />
+                  <button onClick={() => setDescAbertas((d) => ({ ...d, [uid]: !d[uid] }))} className="mt-2 text-[12px] font-semibold" style={{ color: tema.accent }}>
+                    {aberta ? "Ocultar descrição" : (areaAtual.descricoes[uid] ? "Editar descrição / instruções" : "Adicionar descrição / instruções")}
+                  </button>
+                  {aberta && (
+                    <textarea
+                      value={areaAtual.descricoes[uid] || ""}
+                      onChange={(e) => editarArea(areaAtual.id, (a) => ({ ...a, descricoes: { ...a.descricoes, [uid]: e.target.value } }))}
+                      placeholder="O que deve ser feito para concluir este check (aparecerá no botão de informação)"
+                      rows={4}
+                      className="mt-2 w-full rounded-xl px-3 py-2 text-[14px] outline-none"
+                      style={campo}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="mb-5 flex gap-2">
+            <input value={novoCheck} onChange={(e) => setNovoCheck(e.target.value)} placeholder="Novo check de marcar" className="min-w-0 flex-1 rounded-xl px-3 py-2.5 text-[14px] outline-none" style={campo} />
+            <button onClick={() => addCheck(areaAtual.id)} className="flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-[13px] font-semibold" style={{ background: tema.gradient, color: "#FFFFFF" }}>
+              <PlusCircleIcon size={16} /> Adicionar
+            </button>
+          </div>
+
+          {areaAtual.arquivados.length > 0 && (
+            <div className="mb-4">
+              <div className="mb-2 font-mono text-[11px] font-medium uppercase tracking-wider" style={{ color: p.textoTerciario }}>Checks arquivados</div>
+              {areaAtual.arquivados.map((x, j) => (
+                <div key={x.uid} className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2.5" style={campo}>
+                  <span className="min-w-0 truncate text-[13px]">{rotuloItem(x.item)}</span>
+                  <button onClick={() => restaurarCheck(areaAtual.id, j)} className="shrink-0 text-[12px] font-semibold" style={{ color: tema.accent }}>Restaurar</button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <button onClick={() => arquivarArea(areaAtual.id)} className="w-full rounded-xl py-2.5 text-[13px] font-medium" style={{ color: "#DC2626", border: "1px solid rgba(220,38,38,0.35)" }}>
+            Arquivar esta área
+          </button>
+        </>
+      )}
+
+      {/* barra de ações */}
+      {sujo && (
+        <div className="fixed bottom-4 left-0 right-0 z-[60] flex justify-center px-5">
+          <div className="flex w-full max-w-md gap-2 rounded-2xl p-2 shadow-2xl" style={{ background: p.superficie, border: `1px solid ${p.borda}` }}>
+            <button onClick={descartar} disabled={ocupado} className="rounded-xl px-3 py-3 text-[12px] font-semibold" style={campo}>Descartar</button>
+            <button onClick={salvarRascunho} disabled={ocupado} className="flex-1 rounded-xl py-3 text-[12px] font-semibold" style={campo}>{ocupado ? "Aguarde…" : "Salvar rascunho"}</button>
+            <button onClick={() => setPublicarAberto(true)} disabled={ocupado} className="flex-1 rounded-xl py-3 text-[13px] font-semibold" style={{ background: tema.gradient, color: "#FFFFFF" }}>Publicar…</button>
+          </div>
+        </div>
+      )}
+
+      {/* confirmação de publicação */}
+      {publicarAberto && (
+        <div className="fixed inset-0 z-[80] flex items-end justify-center sm:items-center" style={{ background: "rgba(0,0,0,0.55)" }}>
+          <div className="w-full max-w-md rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}>
+            <h3 className="mb-2 text-[16px] font-semibold">Publicar {ROTINAS[tipo].label}?</h3>
+            <p className="mb-3 text-[13px]" style={{ color: p.textoSecundario }}>
+              Áreas: {base.areas.length} → {draft.areas.length} · Checks: {contarChecks(base)} → {contarChecks(draft)}. Todos os aparelhos passam a usar esta versão na próxima abertura do app. Você pode voltar a uma versão anterior pelo histórico.
+            </p>
+            <input value={nota} onChange={(e) => setNota(e.target.value)} placeholder="Nota da versão (opcional)" className="mb-3 w-full rounded-xl px-3 py-2.5 text-[14px] outline-none" style={campo} />
+            <div className="flex gap-2">
+              <button onClick={publicar} disabled={ocupado} className="flex-1 rounded-2xl py-3 text-[14px] font-semibold" style={{ background: tema.gradient, color: "#FFFFFF", opacity: ocupado ? 0.7 : 1 }}>{ocupado ? "Publicando…" : "Confirmar e publicar"}</button>
+              <button onClick={() => setPublicarAberto(false)} disabled={ocupado} className="rounded-2xl px-4 py-3 text-[14px] font-medium" style={campo}>Cancelar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* prévia para o técnico */}
+      {previaAberta && draft && (
+        <div className="fixed inset-0 z-[80] flex flex-col" style={{ background: p.fundo, color: p.texto }}>
+          <div className="flex shrink-0 items-center justify-between px-4 py-3" style={{ background: p.superficie, borderBottom: `1px solid ${p.borda}` }}>
+            <span className="text-[14px] font-semibold">Prévia · {ROTINAS[tipo].label}</span>
+            <button onClick={() => setPreviaAberta(false)} style={{ color: p.textoSecundario }}><X size={20} /></button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            {previaArea === null ? (
+              <div className="grid grid-cols-2 gap-3">
+                {draft.areas.map((a) => {
+                  const Ico = REGISTRO_ICONES[a.icon] || ClipboardList;
+                  return (
+                    <button key={a.id} onClick={() => setPreviaArea(a.id)} className="rounded-2xl p-4 text-left" style={cartao}>
+                      <span className="mb-2 flex h-10 w-10 items-center justify-center rounded-xl" style={{ background: tema.accentSoft, border: `1px solid ${tema.accentBorder}` }}><Ico size={18} color={tema.accent} /></span>
+                      <span className="block text-[13px] font-semibold leading-tight">{a.nome}</span>
+                      <span className="mt-1 block text-[11px]" style={{ color: p.textoSecundario }}>0/{a.itens.length}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              (() => {
+                const a = draft.areas.find((x) => x.id === previaArea);
+                if (!a) return null;
+                return (
+                  <div>
+                    <button onClick={() => setPreviaArea(null)} className="mb-3 flex items-center gap-1 text-[13px] font-semibold" style={{ color: tema.accent }}><ChevronLeft size={16} /> Áreas</button>
+                    <h3 className="mb-3 text-[16px] font-bold">{a.nome}</h3>
+                    {a.itens.map((it, i) => (
+                      <div key={a.uids[i]} className="mb-2 flex items-start gap-3 rounded-2xl p-3" style={cartao}>
+                        <span className="mt-0.5 h-5 w-5 shrink-0 rounded-md" style={{ border: `2px solid ${p.bordaForte}` }} />
+                        <span className="text-[13px] leading-snug">{rotuloItem(it)}{typeof it !== "string" ? " (equipamento)" : ""}</span>
+                      </div>
+                    ))}
+                    {a.itens.length === 0 && <p className="text-[13px]" style={{ color: p.textoSecundario }}>Esta área ainda não tem checks.</p>}
+                  </div>
+                );
+              })()
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
