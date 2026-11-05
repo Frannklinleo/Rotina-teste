@@ -963,6 +963,8 @@ function totalItensDe(areas) {
 // Esta função decide, para os dois formatos, se o item já está "completo".
 // Botão do relatório de fotos ocultado (código mantido). Troque para true para reexibir.
 const MOSTRAR_BOTAO_FOTOS = false;
+// Botão flutuante de "atividade não rotineira" removido (substituído pelo Registro de atividades). Código mantido.
+const MOSTRAR_FAB_NAO_ROTINEIRA = false;
 
 function itemEstaCompleto(item, idx, status) {
   if (typeof item === "string") {
@@ -1101,16 +1103,25 @@ function ProgressRing({ progress, size = 44, stroke = 4, color = "#F5A623", trac
 
 
 // ── Registro de atividades (antes/depois) ───────────────────────────────────
-const CATEGORIAS_ATV = ["5S", "Kaizen", "Anomalia"];
+const CATEGORIAS_ATV = ["5S", "Kaizen", "Corretiva", "Preventiva", "Preditiva"];
 function corCategoria(c) {
   if (c === "5S") return "#2563EB";
   if (c === "Kaizen") return "#16A34A";
-  if (c === "Anomalia") return "#DC2626";
+  if (c === "Corretiva") return "#DC2626";
+  if (c === "Preventiva") return "#D97B29";
+  if (c === "Preditiva") return "#7C3AED";
   return "#8C8C8C";
 }
 function tituloComCategoria(a) {
   return (a.categoria ? "[" + a.categoria + "] " : "") + a.titulo;
 }
+function fotosDe(a, lado) {
+  const arr = lado === "antes" ? a.fotos_antes : a.fotos_depois;
+  if (Array.isArray(arr) && arr.length > 0) return arr;
+  const antigo = lado === "antes" ? a.foto_antes : a.foto_depois;
+  return antigo ? [antigo] : [];
+}
+function temDepois(a) { return fotosDe(a, "depois").length > 0; }
 function hojeISOLocal() {
   const d = new Date();
   const m = String(d.getMonth() + 1).padStart(2, "0");
@@ -1224,73 +1235,132 @@ function cortarTexto(ctx, texto, larguraMax) {
   while (t.length > 1 && ctx.measureText(t + "…").width > larguraMax) t = t.slice(0, -1);
   return t + "…";
 }
-// Monta páginas (proporção A4, 1080x1528), 3 atividades por página
+function quebrarTexto(ctx, texto, larguraMax) {
+  const linhas = [];
+  String(texto || "").split("\n").forEach((par) => {
+    if (par.trim() === "") { linhas.push(""); return; }
+    let atual = "";
+    par.split(" ").forEach((pal) => {
+      const teste = atual ? atual + " " + pal : pal;
+      if (ctx.measureText(teste).width > larguraMax && atual) { linhas.push(atual); atual = pal; }
+      else atual = teste;
+    });
+    if (atual) linhas.push(atual);
+  });
+  return linhas;
+}
+// Páginas A4 (1080x1528). Fotos em até 3 por linha; uma foto nunca é cortada pela quebra de página.
 async function desenharPaginasAtividades(lista, rotuloUsuario) {
-  const imgs = [];
+  const W = 1080, H = 1528, M = 40, TOPO = 140, BASE = H - 60, CW = W - M * 2, GAP = 14;
+  const PW = (CW - GAP * 2) / 3;
+  const PH = PW * 0.75;
+  const medir = document.createElement("canvas").getContext("2d");
+  const cargas = [];
   for (const a of lista) {
-    const antes = await carregarImagemCors(a.foto_antes);
-    const depois = a.foto_depois ? await carregarImagemCors(a.foto_depois) : null;
-    imgs.push({ antes, depois });
+    const antes = [];
+    for (const u of fotosDe(a, "antes")) antes.push(await carregarImagemCors(u));
+    const depois = [];
+    for (const u of fotosDe(a, "depois")) depois.push(await carregarImagemCors(u));
+    cargas.push({ antes: antes, depois: depois });
   }
-  const W = 1080, H = 1528, POR_PAG = 3, TOPO = 150, M = 40;
-  const alturaBloco = Math.floor((H - TOPO - 70) / POR_PAG);
-  const total = Math.max(1, Math.ceil(lista.length / POR_PAG));
   const paginas = [];
-  for (let pg = 0; pg < total; pg++) {
+  let ctx = null;
+  let y = 0;
+  function novaPagina() {
     const canvas = document.createElement("canvas");
     canvas.width = W;
     canvas.height = H;
-    const ctx = canvas.getContext("2d");
+    ctx = canvas.getContext("2d");
     ctx.fillStyle = "#FFFFFF";
     ctx.fillRect(0, 0, W, H);
     ctx.fillStyle = "#14171C";
     ctx.fillRect(0, 0, W, 110);
     ctx.fillStyle = "#FFFFFF";
     ctx.textBaseline = "alphabetic";
+    ctx.textAlign = "left";
     ctx.font = "bold 40px Arial, sans-serif";
     ctx.fillText("Registro de atividades - Antes e Depois", M, 52);
     ctx.font = "26px Arial, sans-serif";
     ctx.fillText(`${rotuloUsuario}  |  ${lista.length} atividade(s)`, M, 92);
-    for (let k = 0; k < POR_PAG; k++) {
-      const idx = pg * POR_PAG + k;
-      if (idx >= lista.length) break;
-      const a = lista[idx];
-      const y0 = TOPO + k * alturaBloco;
-      const fechada = !!a.foto_depois;
-      ctx.fillStyle = "#14171C";
-      ctx.font = "bold 32px Arial, sans-serif";
-      ctx.textAlign = "left";
-      ctx.fillText(cortarTexto(ctx, tituloComCategoria(a), W - M * 2 - 330), M, y0 + 30);
-      ctx.font = "26px Arial, sans-serif";
-      ctx.fillStyle = "#555555";
-      ctx.textAlign = "right";
-      ctx.fillText(isoParaBR(a.data), W - M, y0 + 30);
-      ctx.fillStyle = fechada ? "#16A34A" : "#EA8A1E";
-      ctx.font = "bold 24px Arial, sans-serif";
-      ctx.fillText(fechada ? "FECHADA" : "ABERTA", W - M - 150, y0 + 30);
-      ctx.textAlign = "left";
-      const gap = 20;
-      const iw = (W - M * 2 - gap) / 2;
-      const ih = alturaBloco - 100;
-      const yi = y0 + 74;
-      ctx.fillStyle = "#D97B29";
-      ctx.font = "bold 22px Arial, sans-serif";
-      ctx.fillText("ANTES", M, yi - 10);
-      ctx.fillText("DEPOIS", M + iw + gap, yi - 10);
-      desenharCover(ctx, imgs[idx].antes, M, yi, iw, ih);
-      desenharCover(ctx, imgs[idx].depois, M + iw + gap, yi, iw, ih);
-      ctx.strokeStyle = "#DDDDDD";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(M, yi, iw, ih);
-      ctx.strokeRect(M + iw + gap, yi, iw, ih);
-    }
-    ctx.fillStyle = "#8C8C8C";
-    ctx.font = "22px Arial, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(`Página ${pg + 1}/${total}`, W / 2, H - 24);
-    ctx.textAlign = "left";
     paginas.push(canvas);
+    y = TOPO;
   }
+  function garantir(h) {
+    if (ctx === null || (y + h > BASE && y > TOPO)) novaPagina();
+  }
+  novaPagina();
+  lista.forEach((a, idx) => {
+    const carga = cargas[idx];
+    const fechada = temDepois(a);
+    garantir(74 + 34 + PH + GAP);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#14171C";
+    ctx.font = "bold 32px Arial, sans-serif";
+    ctx.fillText(cortarTexto(ctx, tituloComCategoria(a), CW - 330), M, y + 30);
+    ctx.font = "26px Arial, sans-serif";
+    ctx.fillStyle = "#555555";
+    ctx.textAlign = "right";
+    ctx.fillText(isoParaBR(a.data), W - M, y + 30);
+    ctx.fillStyle = fechada ? "#16A34A" : "#EA8A1E";
+    ctx.font = "bold 24px Arial, sans-serif";
+    ctx.fillText(fechada ? "FECHADA" : "ABERTA", W - M - 150, y + 30);
+    ctx.textAlign = "left";
+    y += 74;
+    [["ANTES", carga.antes, a.descricao_antes], ["DEPOIS", carga.depois, a.descricao_depois]].forEach((lado) => {
+      const fotos = lado[1];
+      garantir(34 + (fotos.length > 0 ? PH + GAP : 70));
+      ctx.fillStyle = "#D97B29";
+      ctx.font = "bold 24px Arial, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(lado[0], M, y + 22);
+      y += 34;
+      if (fotos.length === 0) {
+        desenharCover(ctx, null, M, y, CW, 56);
+        y += 70;
+      } else {
+        for (let i = 0; i < fotos.length; i += 3) {
+          garantir(PH + GAP);
+          fotos.slice(i, i + 3).forEach((im, k) => {
+            const x = M + k * (PW + GAP);
+            desenharCover(ctx, im, x, y, PW, PH);
+            ctx.strokeStyle = "#DDDDDD";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x, y, PW, PH);
+          });
+          y += PH + GAP;
+        }
+      }
+      if (lado[2] && String(lado[2]).trim() !== "") {
+        medir.font = "24px Arial, sans-serif";
+        const linhas = quebrarTexto(medir, lado[2], CW);
+        for (let i = 0; i < linhas.length; i += 14) {
+          const grupo = linhas.slice(i, i + 14);
+          const h = grupo.length * 32 + 8;
+          garantir(h);
+          ctx.fillStyle = "#333333";
+          ctx.font = "24px Arial, sans-serif";
+          ctx.textAlign = "left";
+          grupo.forEach((ln, j) => ctx.fillText(ln, M, y + 24 + j * 32));
+          y += h;
+        }
+      }
+    });
+    garantir(30);
+    ctx.strokeStyle = "#E5E5E5";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(M, y + 12);
+    ctx.lineTo(W - M, y + 12);
+    ctx.stroke();
+    y += 30;
+  });
+  paginas.forEach((canvas, n) => {
+    const c = canvas.getContext("2d");
+    c.fillStyle = "#8C8C8C";
+    c.font = "22px Arial, sans-serif";
+    c.textAlign = "center";
+    c.fillText(`Página ${n + 1}/${paginas.length}`, W / 2, H - 24);
+  });
   return paginas;
 }
 function canvasParaBlob(canvas, tipo, qualidade) {
@@ -1341,9 +1411,11 @@ function escolherGrade(n, W, H, gap) {
 async function desenharSlidesRelatorio(lista, meta) {
   const imgs = [];
   for (const a of lista) {
-    const antes = await carregarImagemCors(a.foto_antes);
-    const depois = a.foto_depois ? await carregarImagemCors(a.foto_depois) : null;
-    imgs.push({ antes, depois });
+    const fa = fotosDe(a, "antes");
+    const fd = fotosDe(a, "depois");
+    const antes = fa.length > 0 ? await carregarImagemCors(fa[0]) : null;
+    const depois = fd.length > 0 ? await carregarImagemCors(fd[0]) : null;
+    imgs.push({ antes, depois, nA: fa.length, nD: fd.length });
   }
   const avatar = meta.fotoUrl ? await carregarImagemCors(meta.fotoUrl) : null;
   const W = 1920, H = 1080;
@@ -1443,7 +1515,7 @@ async function desenharSlidesRelatorio(lista, meta) {
       ctx.strokeStyle = "#DDDDDD";
       ctx.lineWidth = 2;
       ctx.strokeRect(x, y, cw, ch);
-      const fechada = !!a.foto_depois;
+      const fechada = temDepois(a);
       ctx.fillStyle = "#14171C";
       ctx.font = `bold ${tit}px Arial, sans-serif`;
       ctx.fillText(cortarTexto(ctx, tituloComCategoria(a), cw - 28), x + 14, y + tit + 8);
@@ -1462,6 +1534,19 @@ async function desenharSlidesRelatorio(lista, meta) {
       const iy = y + cab + Math.max(0, (ch - cab - fh - 10) / 2);
       desenharCover(ctx, imgs[idx0 + k].antes, ix, iy, fw, fh);
       desenharCover(ctx, imgs[idx0 + k].depois, ix + fw + 14, iy, fw, fh);
+      [[imgs[idx0 + k].nA, ix], [imgs[idx0 + k].nD, ix + fw + 14]].forEach((par) => {
+        if (par[0] > 1) {
+          const rot = `+${par[0] - 1}`;
+          ctx.font = `bold ${Math.max(16, tit * 0.8)}px Arial, sans-serif`;
+          const largura = ctx.measureText(rot).width + 16;
+          ctx.fillStyle = "rgba(20,23,28,0.75)";
+          ctx.fillRect(par[1] + fw - largura - 6, iy + fh - tit * 1.2 - 6, largura, tit * 1.2);
+          ctx.fillStyle = "#FFFFFF";
+          ctx.textAlign = "center";
+          ctx.fillText(rot, par[1] + fw - largura / 2 - 6, iy + fh - tit * 0.35 - 6);
+          ctx.textAlign = "left";
+        }
+      });
       ctx.strokeStyle = "#E5E5E5";
       ctx.strokeRect(ix, iy, fw, fh);
       ctx.strokeRect(ix + fw + 14, iy, fw, fh);
@@ -1477,19 +1562,19 @@ async function desenharSlidesRelatorio(lista, meta) {
 }
 
 // Seletor de foto: "Registrar foto" (câmera) + "Anexar foto" (galeria)
-function BotoesFoto({ onArquivo, desabilitado, p, tema }) {
+function BotoesFoto({ onArquivos, desabilitado, p, tema }) {
   const refCam = useRef(null);
   const refGal = useRef(null);
   function escolher(e) {
-    const arq = e.target.files && e.target.files[0];
+    const arqs = Array.from(e.target.files || []);
     e.target.value = "";
-    if (arq) onArquivo(arq);
+    if (arqs.length > 0) onArquivos(arqs);
   }
   const estilo = { background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}` };
   return (
     <div className="flex gap-2">
       <input ref={refCam} type="file" accept="image/*" capture="environment" className="hidden" onChange={escolher} />
-      <input ref={refGal} type="file" accept="image/*" className="hidden" onChange={escolher} />
+      <input ref={refGal} type="file" accept="image/*" multiple className="hidden" onChange={escolher} />
       <button
         disabled={desabilitado}
         onClick={() => refCam.current && refCam.current.click()}
@@ -1504,8 +1589,31 @@ function BotoesFoto({ onArquivo, desabilitado, p, tema }) {
         className="flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-[13px] font-semibold"
         style={estilo}
       >
-        <ImageIcon size={16} /> Anexar foto
+        <ImageIcon size={16} /> Anexar fotos
       </button>
+    </div>
+  );
+}
+
+// Miniaturas (3 por linha). onTrocar/onExcluir só aparecem se forem informados.
+function GradeFotos({ fotos, onAbrir, onTrocar, onExcluir, p }) {
+  return (
+    <div className="grid grid-cols-3 gap-2">
+      {fotos.map((url, i) => (
+        <div key={i} className="relative aspect-square overflow-hidden rounded-xl" style={{ border: `1px solid ${p.borda}`, background: p.superficieAlt }}>
+          <img src={url} alt="" className="h-full w-full object-cover" onClick={() => onAbrir && onAbrir(url)} />
+          {(onTrocar || onExcluir) && (
+            <div className="absolute inset-x-1 bottom-1 flex justify-between">
+              {onTrocar ? (
+                <button onClick={() => onTrocar(i)} className="rounded-full p-1.5" style={{ background: "rgba(20,23,28,0.75)", color: "#FFFFFF" }} aria-label="Trocar foto"><Camera size={14} /></button>
+              ) : <span />}
+              {onExcluir && (
+                <button onClick={() => onExcluir(i)} className="rounded-full p-1.5" style={{ background: "rgba(220,38,38,0.9)", color: "#FFFFFF" }} aria-label="Excluir foto"><Trash2 size={14} /></button>
+              )}
+            </div>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
@@ -1517,7 +1625,18 @@ function PaginaAtividades({ usuario, p, tema }) {
   const [novoAberto, setNovoAberto] = useState(false);
   const [titulo, setTitulo] = useState("");
   const [dataAtv, setDataAtv] = useState(hojeISOLocal());
-  const [fotoAntes, setFotoAntes] = useState(null); // { file, preview }
+  const [fotosAntesNovas, setFotosAntesNovas] = useState([]); // [{ file, preview }]
+  const [descAntesNova, setDescAntesNova] = useState("");
+  const [editando, setEditando] = useState(false);
+  const [edTitulo, setEdTitulo] = useState("");
+  const [edData, setEdData] = useState("");
+  const [edCat, setEdCat] = useState(null);
+  const [edDescAntes, setEdDescAntes] = useState("");
+  const [edDescDepois, setEdDescDepois] = useState("");
+  const [salvandoEd, setSalvandoEd] = useState(false);
+  const [fotoGrande, setFotoGrande] = useState(null);
+  const [troca, setTroca] = useState(null); // { lado, idx }
+  const refTroca = useRef(null);
   const [salvando, setSalvando] = useState(false);
   const [detalheId, setDetalheId] = useState(null);
   const [enviandoDepois, setEnviandoDepois] = useState(false);
@@ -1630,7 +1749,7 @@ function PaginaAtividades({ usuario, p, tema }) {
         .filter((a) => a.usuario_id === usuario.id && String(a.data).slice(0, 10) >= per.inicio && String(a.data).slice(0, 10) <= per.fim)
         .sort((x, y) => (String(x.data) < String(y.data) ? -1 : String(x.data) > String(y.data) ? 1 : 0));
       if (doUsuario.length === 0) throw new Error("Você não tem atividades registradas nesse período.");
-      const concluidas = doUsuario.filter((a) => a.foto_antes && a.foto_depois).length;
+      const concluidas = doUsuario.filter((a) => fotosDe(a, "antes").length > 0 && temDepois(a)).length;
       const meta = {
         titulo: relTipo === "semanal" ? "Relatório semanal de atividades" : "Relatório mensal de atividades",
         periodoRotulo: per.rotulo,
@@ -1692,40 +1811,50 @@ function PaginaAtividades({ usuario, p, tema }) {
   useEffect(() => { carregar(); }, []);
 
   function abrirNovo() {
+    fotosAntesNovas.forEach((f) => URL.revokeObjectURL(f.preview));
+    setFotosAntesNovas([]);
+    setDescAntesNova("");
     setTitulo("");
     setDataAtv(hojeISOLocal());
     setCategoriaNova(null);
-    setFotoAntes(null);
     setErro(null);
     setNovoAberto(true);
   }
-  function escolherAntes(arq) {
-    if (fotoAntes && fotoAntes.preview) URL.revokeObjectURL(fotoAntes.preview);
-    setFotoAntes({ file: arq, preview: URL.createObjectURL(arq) });
+  function fecharNovo() {
+    fotosAntesNovas.forEach((f) => URL.revokeObjectURL(f.preview));
+    setFotosAntesNovas([]);
+    setNovoAberto(false);
   }
-  function excluirAntesLocal() {
-    if (fotoAntes && fotoAntes.preview) URL.revokeObjectURL(fotoAntes.preview);
-    setFotoAntes(null);
+  function adicionarAntesNovas(arqs) {
+    setFotosAntesNovas((ant) => ant.concat(arqs.map((arq) => ({ file: arq, preview: URL.createObjectURL(arq) }))));
+  }
+  function removerAntesNova(idx) {
+    setFotosAntesNovas((ant) => {
+      if (ant[idx]) URL.revokeObjectURL(ant[idx].preview);
+      return ant.filter((_, i) => i !== idx);
+    });
   }
   async function salvarNovo() {
     if (!titulo.trim()) { setErro("Informe o título da atividade."); return; }
     if (!categoriaNova) { setErro("Selecione a categoria da atividade."); return; }
-    if (!fotoAntes) { setErro("Registre ou anexe a foto do \"antes\"."); return; }
+    if (fotosAntesNovas.length === 0) { setErro("Registre ou anexe ao menos uma foto do \"antes\"."); return; }
     if (!usuario || !usuario.id) { setErro("Faça login novamente para salvar."); return; }
     setSalvando(true);
     setErro(null);
     try {
-      const url = await supaUploadFotoAtividade(fotoAntes.file);
+      const urls = [];
+      for (const fo of fotosAntesNovas) urls.push(await supaUploadFotoAtividade(fo.file));
       await supaCriarAtividade({
         usuario_id: usuario.id,
         usuario_nome: `${usuario.nome} ${usuario.sobrenome}`,
         titulo: titulo.trim(),
         categoria: categoriaNova,
         data: dataAtv,
-        foto_antes: url,
+        foto_antes: urls[0],
+        fotos_antes: urls,
+        descricao_antes: descAntesNova.trim() || null,
       });
-      excluirAntesLocal();
-      setNovoAberto(false);
+      fecharNovo();
       await carregar();
     } catch (e) {
       setErro(e && e.message ? e.message : "Falha ao salvar a atividade.");
@@ -1735,42 +1864,79 @@ function PaginaAtividades({ usuario, p, tema }) {
 
   const detalhe = lista.find((a) => a.id === detalheId);
   const podeEditar = !!(detalhe && usuario && (usuario.id === detalhe.usuario_id || usuario.role === "admin"));
+  useEffect(() => { setEditando(false); setConfirmaExcluir(false); }, [detalheId]);
 
-  async function trocarDepois(arq) {
+  function iniciarEdicao() {
+    setEdTitulo(detalhe.titulo);
+    setEdData(String(detalhe.data).slice(0, 10));
+    setEdCat(detalhe.categoria || null);
+    setEdDescAntes(detalhe.descricao_antes || "");
+    setEdDescDepois(detalhe.descricao_depois || "");
+    setErro(null);
+    setEditando(true);
+  }
+  async function salvarEdicao() {
+    if (!edTitulo.trim()) { setErro("O título não pode ficar vazio."); return; }
+    setSalvandoEd(true);
+    setErro(null);
+    try {
+      await supaAtualizarAtividade(detalhe.id, {
+        titulo: edTitulo.trim(),
+        data: edData,
+        categoria: edCat,
+        descricao_antes: edDescAntes.trim() || null,
+        descricao_depois: edDescDepois.trim() || null,
+      });
+      await carregar();
+      setEditando(false);
+    } catch (e) {
+      setErro(e && e.message ? e.message : "Falha ao salvar as alterações.");
+    }
+    setSalvandoEd(false);
+  }
+  async function gravarFotos(lado, novas) {
+    const campos = {};
+    campos[lado === "antes" ? "fotos_antes" : "fotos_depois"] = novas;
+    campos[lado === "antes" ? "foto_antes" : "foto_depois"] = novas.length > 0 ? novas[0] : null;
+    await supaAtualizarAtividade(detalhe.id, campos);
+    await carregar();
+  }
+  async function adicionarFotos(lado, arqs) {
     if (!detalhe) return;
     setEnviandoDepois(true);
     setErro(null);
     try {
-      const url = await supaUploadFotoAtividade(arq);
-      await supaAtualizarAtividade(detalhe.id, { foto_depois: url });
-      await carregar();
+      const urls = [];
+      for (const arq of arqs) urls.push(await supaUploadFotoAtividade(arq));
+      await gravarFotos(lado, fotosDe(detalhe, lado).concat(urls));
     } catch (e) {
-      setErro(e && e.message ? e.message : "Falha ao enviar a foto do depois.");
+      setErro(e && e.message ? e.message : "Falha ao enviar as fotos.");
     }
     setEnviandoDepois(false);
   }
-  async function trocarAntes(arq) {
-    if (!detalhe) return;
-    setEnviandoDepois(true);
-    setErro(null);
-    try {
-      const url = await supaUploadFotoAtividade(arq);
-      await supaAtualizarAtividade(detalhe.id, { foto_antes: url });
-      await carregar();
-    } catch (e) {
-      setErro(e && e.message ? e.message : "Falha ao enviar a foto do antes.");
-    }
-    setEnviandoDepois(false);
-  }
-  async function removerDepois() {
+  async function excluirFoto(lado, idx) {
     if (!detalhe) return;
     setErro(null);
     try {
-      await supaAtualizarAtividade(detalhe.id, { foto_depois: null });
-      await carregar();
+      await gravarFotos(lado, fotosDe(detalhe, lado).filter((_, i) => i !== idx));
     } catch (e) {
       setErro(e && e.message ? e.message : "Falha ao excluir a foto.");
     }
+  }
+  async function trocarFoto(arq) {
+    if (!detalhe || !troca) return;
+    setEnviandoDepois(true);
+    setErro(null);
+    try {
+      const url = await supaUploadFotoAtividade(arq);
+      const nova = fotosDe(detalhe, troca.lado).slice();
+      nova[troca.idx] = url;
+      await gravarFotos(troca.lado, nova);
+    } catch (e) {
+      setErro(e && e.message ? e.message : "Falha ao trocar a foto.");
+    }
+    setTroca(null);
+    setEnviandoDepois(false);
   }
   async function excluirAtividade() {
     if (!detalhe) return;
@@ -1830,7 +1996,7 @@ function PaginaAtividades({ usuario, p, tema }) {
 
       <div className="mb-4 rounded-2xl p-3" style={{ background: p.superficieAlt, border: `1px solid ${p.borda}` }}>
         <div className="mb-2 flex flex-wrap gap-1.5">
-          {[["todas", "Todas"], ["5S", "5S"], ["Kaizen", "Kaizen"], ["Anomalia", "Anomalia"], ["sem", "Sem categoria"]].map((op) => (
+          {[["todas", "Todas"], ["5S", "5S"], ["Kaizen", "Kaizen"], ["Corretiva", "Corretiva"], ["Preventiva", "Preventiva"], ["Preditiva", "Preditiva"], ["sem", "Sem categoria"]].map((op) => (
             <button
               key={op[0]}
               onClick={() => setFiltroCat(op[0])}
@@ -1868,7 +2034,7 @@ function PaginaAtividades({ usuario, p, tema }) {
 
       <div className="grid grid-cols-2 gap-3">
         {listaFiltrada.map((a) => {
-          const fechada = !!a.foto_depois;
+          const fechada = temDepois(a);
           return (
             <button key={a.id} onClick={() => { if (selecionando) { alternarSelecao(a.id); } else { setErro(null); setDetalheId(a.id); } }} className="relative text-left active:scale-[0.98]">
               <div className="mb-1 flex items-start justify-between gap-1">
@@ -1884,7 +2050,14 @@ function PaginaAtividades({ usuario, p, tema }) {
                 )}
               </div>
               <div className="overflow-hidden rounded-2xl" style={{ border: `1px solid ${p.borda}`, background: p.superficieAlt }}>
-                <img src={a.foto_antes} alt={a.titulo} loading="lazy" className="h-32 w-full object-cover" />
+                {fotosDe(a, "antes")[0]
+                  ? <img src={fotosDe(a, "antes")[0]} alt={a.titulo} loading="lazy" className="h-32 w-full object-cover" />
+                  : <div className="flex h-32 items-center justify-center text-[11px]" style={{ color: p.textoTerciario }}>sem foto</div>}
+                {fotosDe(a, "antes").length + fotosDe(a, "depois").length > 1 && (
+                  <span className="absolute bottom-2 left-2 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-white" style={{ background: "rgba(20,23,28,0.75)" }}>
+                    {fotosDe(a, "antes").length + fotosDe(a, "depois").length} fotos
+                  </span>
+                )}
               </div>
               {selecionando && (
                 <div
@@ -2037,7 +2210,7 @@ function PaginaAtividades({ usuario, p, tema }) {
           <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}>
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-[16px] font-semibold">Nova atividade</h3>
-              <button onClick={() => { excluirAntesLocal(); setNovoAberto(false); }} style={{ color: p.textoSecundario }}><X size={20} /></button>
+              <button onClick={fecharNovo} style={{ color: p.textoSecundario }}><X size={20} /></button>
             </div>
             <div className="mb-2 flex gap-2">
               <input
@@ -2056,35 +2229,35 @@ function PaginaAtividades({ usuario, p, tema }) {
               />
             </div>
             <div className="mb-1 mt-3 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Categoria</div>
-            <div className="mb-1 flex gap-2">
+            <div className="mb-1 flex flex-wrap gap-2">
               {CATEGORIAS_ATV.map((c) => (
                 <button
                   key={c}
                   onClick={() => setCategoriaNova(c)}
-                  className="flex-1 rounded-xl py-2.5 text-[13px] font-semibold"
+                  className="rounded-xl px-3 py-2 text-[13px] font-semibold"
                   style={categoriaNova === c ? { background: corCategoria(c), color: "#FFFFFF" } : campoEstilo}
                 >
                   {c}
                 </button>
               ))}
             </div>
-            <div className="mb-1 mt-3 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Foto do ANTES</div>
-            {fotoAntes && (
-              <div className="mb-2 overflow-hidden rounded-2xl" style={{ border: `1px solid ${p.borda}` }}>
-                <img src={fotoAntes.preview} alt="Antes" className="max-h-56 w-full object-cover" />
+            <div className="mb-1 mt-3 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>
+              Fotos do ANTES {fotosAntesNovas.length > 0 ? `(${fotosAntesNovas.length})` : ""}
+            </div>
+            {fotosAntesNovas.length > 0 && (
+              <div className="mb-2">
+                <GradeFotos fotos={fotosAntesNovas.map((f) => f.preview)} onExcluir={removerAntesNova} p={p} />
               </div>
             )}
-            <BotoesFoto onArquivo={escolherAntes} desabilitado={salvando} p={p} tema={tema} />
-            {fotoAntes && (
-              <p className="mt-2 text-[11px]" style={{ color: p.textoTerciario }}>
-                Para alterar, escolha outra foto. Para excluir, use o botão abaixo.
-              </p>
-            )}
-            {fotoAntes && (
-              <button onClick={excluirAntesLocal} className="mt-2 flex items-center gap-1.5 text-[12px] font-medium" style={{ color: "#DC2626" }}>
-                <Trash2 size={14} /> Excluir foto
-              </button>
-            )}
+            <BotoesFoto onArquivos={adicionarAntesNovas} desabilitado={salvando} p={p} tema={tema} />
+            <textarea
+              value={descAntesNova}
+              onChange={(e) => setDescAntesNova(e.target.value)}
+              placeholder="Descrição do antes (opcional)"
+              rows={3}
+              className="mt-3 w-full rounded-xl px-3 py-2.5 text-[14px] outline-none"
+              style={campoEstilo}
+            />
             {erro && <p className="mt-3 text-[13px]" style={{ color: "#DC2626" }}>{erro}</p>}
             <button
               onClick={salvarNovo}
@@ -2101,76 +2274,147 @@ function PaginaAtividades({ usuario, p, tema }) {
       {/* Modal: detalhe antes/depois */}
       {detalhe && (
         <div className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center" style={{ background: "rgba(0,0,0,0.55)" }}>
+          <input
+            ref={refTroca}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => { const arq = e.target.files && e.target.files[0]; e.target.value = ""; if (arq) trocarFoto(arq); }}
+          />
           <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}>
             <div className="mb-1 flex items-start justify-between gap-2">
-              <h3 className="text-[16px] font-semibold leading-tight">{detalhe.titulo}</h3>
-              <button onClick={() => { setDetalheId(null); setConfirmaExcluir(false); setErro(null); }} style={{ color: p.textoSecundario }}><X size={20} /></button>
+              {editando ? (
+                <input
+                  value={edTitulo}
+                  onChange={(e) => setEdTitulo(e.target.value)}
+                  className="min-w-0 flex-1 rounded-xl px-3 py-2 text-[15px] font-semibold outline-none"
+                  style={campoEstilo}
+                />
+              ) : (
+                <h3 className="text-[16px] font-semibold leading-tight">{detalhe.titulo}</h3>
+              )}
+              <button onClick={() => { setDetalheId(null); setErro(null); }} style={{ color: p.textoSecundario }}><X size={20} /></button>
             </div>
-            <p className="mb-3 text-[12px]" style={{ color: p.textoSecundario }}>
-              {isoParaBR(detalhe.data)} · {detalhe.usuario_nome} ·{" "}
-              <span style={{ color: detalhe.foto_depois ? "#16A34A" : "#EA8A1E", fontWeight: 700 }}>
-                {detalhe.foto_depois ? "fechada" : "aberta"}
-              </span>
-            </p>
 
-            <div className="mb-1 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Categoria</div>
-            <div className="mb-3 flex gap-2">
-              {CATEGORIAS_ATV.map((c) => (
+            {!editando && (
+              <p className="mb-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px]" style={{ color: p.textoSecundario }}>
+                <span>{isoParaBR(detalhe.data)} · {detalhe.usuario_nome} ·</span>
+                <span style={{ color: temDepois(detalhe) ? "#16A34A" : "#EA8A1E", fontWeight: 700 }}>{temDepois(detalhe) ? "fechada" : "aberta"}</span>
+                {detalhe.categoria && (
+                  <span className="rounded px-1.5 py-0.5 text-[10px] font-bold text-white" style={{ background: corCategoria(detalhe.categoria) }}>{detalhe.categoria}</span>
+                )}
+              </p>
+            )}
+
+            {editando && (
+              <>
+                <div className="mb-2 mt-2 flex items-center gap-2">
+                  <span className="text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Data</span>
+                  <input type="date" value={edData} onChange={(e) => setEdData(e.target.value)} className="rounded-xl px-2 py-2 text-[13px] outline-none" style={campoEstilo} />
+                </div>
+                <div className="mb-1 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Categoria</div>
+                <div className="mb-3 flex flex-wrap gap-2">
+                  {CATEGORIAS_ATV.map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => setEdCat(c)}
+                      className="rounded-xl px-3 py-2 text-[13px] font-semibold"
+                      style={edCat === c ? { background: corCategoria(c), color: "#FFFFFF" } : campoEstilo}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {!editando && (
+              <div className="mb-4 flex gap-2">
                 <button
-                  key={c}
-                  disabled={!podeEditar}
-                  onClick={async () => {
-                    setErro(null);
-                    try { await supaAtualizarAtividade(detalhe.id, { categoria: c }); await carregar(); }
-                    catch (e) { setErro(e && e.message ? e.message : "Falha ao salvar a categoria."); }
-                  }}
-                  className="flex-1 rounded-xl py-2 text-[12px] font-semibold"
-                  style={detalhe.categoria === c ? { background: corCategoria(c), color: "#FFFFFF" } : { background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}` }}
+                  onClick={() => abrirShare([detalhe.id])}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-[13px] font-semibold"
+                  style={{ background: tema.accentSoft, color: tema.accent, border: `1px solid ${tema.accentBorder}` }}
                 >
-                  {c}
+                  <Send size={15} /> Compartilhar
                 </button>
-              ))}
-            </div>
-            <button
-              onClick={() => abrirShare([detalhe.id])}
-              className="mb-4 flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-[13px] font-semibold"
-              style={{ background: tema.accentSoft, color: tema.accent, border: `1px solid ${tema.accentBorder}` }}
-            >
-              <Send size={15} /> Compartilhar atividade
-            </button>
-
-            <div className="mb-1 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>ANTES</div>
-            <img src={detalhe.foto_antes} alt="Antes" className="mb-2 w-full rounded-2xl object-cover" style={{ border: `1px solid ${p.borda}` }} />
-            {podeEditar && (
-              <div className="mb-4">
-                <BotoesFoto onArquivo={trocarAntes} desabilitado={enviandoDepois} p={p} tema={tema} />
+                {podeEditar && (
+                  <button onClick={iniciarEdicao} className="flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-[13px] font-semibold" style={campoEstilo}>
+                    Editar tudo
+                  </button>
+                )}
               </div>
             )}
 
-            <div className="mb-1 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>DEPOIS</div>
-            {detalhe.foto_depois ? (
-              <img src={detalhe.foto_depois} alt="Depois" className="mb-2 w-full rounded-2xl object-cover" style={{ border: `1px solid ${p.borda}` }} />
-            ) : (
-              <div className="mb-2 flex h-28 items-center justify-center rounded-2xl text-[12px]" style={{ background: p.superficieAlt, color: p.textoTerciario, border: `1px dashed ${p.bordaForte}` }}>
-                Ainda sem foto do depois
+            {[["antes", "ANTES"], ["depois", "DEPOIS"]].map((lado) => {
+              const fotosLado = fotosDe(detalhe, lado[0]);
+              const descricao = lado[0] === "antes" ? detalhe.descricao_antes : detalhe.descricao_depois;
+              return (
+                <div key={lado[0]} className="mb-4">
+                  <div className="mb-1 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>
+                    {lado[1]} {fotosLado.length > 0 ? `(${fotosLado.length})` : ""}
+                  </div>
+                  {fotosLado.length > 0 ? (
+                    <GradeFotos
+                      fotos={fotosLado}
+                      onAbrir={setFotoGrande}
+                      onTrocar={editando ? (i) => { setTroca({ lado: lado[0], idx: i }); if (refTroca.current) refTroca.current.click(); } : null}
+                      onExcluir={editando ? (i) => excluirFoto(lado[0], i) : null}
+                      p={p}
+                    />
+                  ) : (
+                    <div className="flex h-20 items-center justify-center rounded-2xl text-[12px]" style={{ background: p.superficieAlt, color: p.textoTerciario, border: `1px dashed ${p.bordaForte}` }}>
+                      Ainda sem fotos do {lado[0]}
+                    </div>
+                  )}
+                  {(editando || (podeEditar && lado[0] === "depois")) && (
+                    <div className="mt-2">
+                      <BotoesFoto onArquivos={(arqs) => adicionarFotos(lado[0], arqs)} desabilitado={enviandoDepois} p={p} tema={tema} />
+                    </div>
+                  )}
+                  {editando ? (
+                    <textarea
+                      value={lado[0] === "antes" ? edDescAntes : edDescDepois}
+                      onChange={(e) => (lado[0] === "antes" ? setEdDescAntes(e.target.value) : setEdDescDepois(e.target.value))}
+                      placeholder={`Descrição do ${lado[0]}`}
+                      rows={3}
+                      className="mt-2 w-full rounded-xl px-3 py-2.5 text-[14px] outline-none"
+                      style={campoEstilo}
+                    />
+                  ) : (
+                    descricao && (
+                      <p className="mt-2 text-[14px] leading-relaxed" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{descricao}</p>
+                    )
+                  )}
+                </div>
+              );
+            })}
+
+            {enviandoDepois && <p className="mb-2 text-[12px]" style={{ color: p.textoSecundario }}>Enviando fotos…</p>}
+            {erro && <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erro}</p>}
+
+            {editando && (
+              <div className="flex gap-2">
+                <button
+                  onClick={salvarEdicao}
+                  disabled={salvandoEd}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-2xl py-3 text-[14px] font-semibold"
+                  style={{ background: tema.gradient, color: "#FFFFFF", opacity: salvandoEd ? 0.7 : 1 }}
+                >
+                  <Save size={16} /> {salvandoEd ? "Salvando…" : "Salvar alterações"}
+                </button>
+                <button onClick={() => { setEditando(false); setErro(null); }} className="rounded-2xl px-4 py-3 text-[14px] font-medium" style={campoEstilo}>
+                  Cancelar
+                </button>
               </div>
             )}
-            {podeEditar && <BotoesFoto onArquivo={trocarDepois} desabilitado={enviandoDepois} p={p} tema={tema} />}
-            {enviandoDepois && <p className="mt-2 text-[12px]" style={{ color: p.textoSecundario }}>Enviando foto…</p>}
-            {podeEditar && detalhe.foto_depois && (
-              <button onClick={removerDepois} className="mt-2 flex items-center gap-1.5 text-[12px] font-medium" style={{ color: "#DC2626" }}>
-                <Trash2 size={14} /> Excluir foto do depois
-              </button>
-            )}
-            {erro && <p className="mt-3 text-[13px]" style={{ color: "#DC2626" }}>{erro}</p>}
 
-            {podeEditar && !confirmaExcluir && (
-              <button onClick={() => setConfirmaExcluir(true)} className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-[13px] font-medium" style={{ color: "#DC2626", border: "1px solid rgba(220,38,38,0.35)" }}>
+            {podeEditar && !editando && !confirmaExcluir && (
+              <button onClick={() => setConfirmaExcluir(true)} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-[13px] font-medium" style={{ color: "#DC2626", border: "1px solid rgba(220,38,38,0.35)" }}>
                 <Trash2 size={15} /> Excluir atividade
               </button>
             )}
-            {podeEditar && confirmaExcluir && (
-              <div className="mt-5 flex gap-2">
+            {podeEditar && !editando && confirmaExcluir && (
+              <div className="mt-2 flex gap-2">
                 <button onClick={excluirAtividade} className="flex-1 rounded-xl py-2.5 text-[13px] font-semibold" style={{ background: "#DC2626", color: "#FFFFFF" }}>
                   Confirmar exclusão
                 </button>
@@ -2180,6 +2424,12 @@ function PaginaAtividades({ usuario, p, tema }) {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {fotoGrande && (
+        <div className="fixed inset-0 z-[95] flex items-center justify-center" style={{ background: "rgba(0,0,0,0.92)" }} onClick={() => setFotoGrande(null)}>
+          <img src={fotoGrande} alt="" className="max-h-full max-w-full object-contain" />
         </div>
       )}
     </div>
@@ -6617,7 +6867,7 @@ ${reportText}`;
       )}
 
       {/* Botão flutuante (FAB) — Adicionar Atividade não Rotineira */}
-      {pagina === "checklist" && !algumModalAberto && (
+      {MOSTRAR_FAB_NAO_ROTINEIRA && pagina === "checklist" && !algumModalAberto && (
         <>
           {/* Overlay invisível: toque fora recolhe o FAB sem abrir o modal */}
           {fabAtividadeExpandido && (
