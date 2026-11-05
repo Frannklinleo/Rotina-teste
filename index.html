@@ -958,6 +958,58 @@ function totalItensDe(areas) {
   return areas.reduce((acc, a) => acc + a.itens.length, 0);
 }
 
+// ── Configuração das rotinas vinda do banco (painel administrador) ──────────
+// As áreas ficam no banco como JSON; o ícone é guardado pelo nome.
+const REGISTRO_ICONES = { Snowflake, FlaskConical, GaugeCircle, Layers, Flame, Factory, Cog, Wrench, Boxes, ArrowLeftRight, Cuboid, Container, Wind, ClipboardList, Zap, AirVent, Lightbulb, AlertTriangle, ScanLine, Printer, Settings2, Camera, FileText, Circle, CheckCircle2 };
+function nomeDoIcone(comp) {
+  const k = Object.keys(REGISTRO_ICONES).find((n) => REGISTRO_ICONES[n] === comp);
+  return k || "ClipboardList";
+}
+function serializarAreas(areas) {
+  return areas.map((a) => ({ ...a, icon: nomeDoIcone(a.icon) }));
+}
+function hidratarAreas(lista) {
+  return lista.map((a) => ({ ...a, icon: REGISTRO_ICONES[a.icon] || ClipboardList }));
+}
+const CHAVE_CONFIG_CACHE = "config_rotinas_v1";
+function lerCacheConfig() {
+  try {
+    const bruto = localStorage.getItem(CHAVE_CONFIG_CACHE);
+    return bruto ? JSON.parse(bruto) : {};
+  } catch (e) {
+    console.warn("Cache de configuração inválido:", e);
+    return {};
+  }
+}
+// Aplica a última configuração publicada que este aparelho já baixou (antes de desenhar o app)
+(function aplicarConfigDoCache() {
+  const cache = lerCacheConfig();
+  Object.keys(cache).forEach((tipo) => {
+    const c = cache[tipo];
+    if (ROTINAS[tipo] && c && Array.isArray(c.areas) && c.areas.length > 0) {
+      ROTINAS[tipo].areas = hidratarAreas(c.areas);
+    }
+  });
+})();
+// Baixa a configuração publicada e guarda no aparelho; passa a valer na próxima abertura do app
+async function sincronizarConfigRotinas() {
+  const linhas = await supaFetch("/config_rotinas?select=tipo_rotina,publicado,versao,publicado_em,publicado_por");
+  const cache = {};
+  (linhas || []).forEach((l) => {
+    if (l.publicado && Array.isArray(l.publicado.areas)) {
+      cache[l.tipo_rotina] = { versao: l.versao, areas: l.publicado.areas, publicado_em: l.publicado_em, publicado_por: l.publicado_por };
+    }
+  });
+  localStorage.setItem(CHAVE_CONFIG_CACHE, JSON.stringify(cache));
+  return linhas || [];
+}
+async function adminPublicarConfig(login, pin, tipo, areas, nota) {
+  return supaFetch("/rpc/admin_publicar_config", {
+    method: "POST",
+    body: JSON.stringify({ p_login: login, p_pin: pin, p_tipo: tipo, p_conteudo: { areas: serializarAreas(areas) }, p_nota: nota || null }),
+  });
+}
+
 // Um item de checklist pode ser uma string simples (checkbox) ou um objeto
 // estruturado { label, campos: [{ id, label, tipo, ... }] } com inputs/selects.
 // Esta função decide, para os dois formatos, se o item já está "completo".
@@ -2620,6 +2672,114 @@ function PaginaPreventivas({ p, tema }) {
   );
 }
 
+
+// ── Administração (Fase 1: status e publicação da configuração) ─────────────
+function PaginaAdmin({ usuario, p, tema }) {
+  const [linhas, setLinhas] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+  const [erro, setErro] = useState(null);
+  const [pin, setPin] = useState("");
+  const [publicando, setPublicando] = useState(null);
+  const [msg, setMsg] = useState(null);
+
+  async function carregar() {
+    setCarregando(true);
+    setErro(null);
+    try {
+      setLinhas(await sincronizarConfigRotinas());
+    } catch (e) {
+      setErro(e && e.message ? e.message : "Falha ao consultar o banco. O SQL da Fase 1 já foi executado?");
+    }
+    setCarregando(false);
+  }
+  useEffect(() => { carregar(); }, []);
+
+  if (!usuario || usuario.role !== "admin") {
+    return <p className="text-[13px]" style={{ color: p.textoSecundario }}>Acesso restrito a administradores.</p>;
+  }
+
+  async function publicar(tipo) {
+    setMsg(null);
+    setErro(null);
+    if (!/^\d{4}$/.test(pin)) { setErro("Digite seu PIN de 4 dígitos para confirmar."); return; }
+    setPublicando(tipo);
+    try {
+      const versao = await adminPublicarConfig(usuario.login, pin, tipo, ROTINAS[tipo].areas, "Publicação pelo painel");
+      setMsg(`${ROTINAS[tipo].label}: versão ${versao} publicada. Os aparelhos recebem na próxima abertura do app.`);
+      setPin("");
+      await carregar();
+    } catch (e) {
+      setErro(e && e.message ? e.message : "Falha ao publicar.");
+    }
+    setPublicando(null);
+  }
+
+  const cache = lerCacheConfig();
+  const campo = { background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}` };
+
+  return (
+    <div className="pb-24">
+      <p className="mb-4 text-[13px] leading-relaxed" style={{ color: p.textoSecundario }}>
+        Aqui você acompanha a configuração das rotinas. A primeira publicação envia as áreas e checks que já existem no app para o banco, sem mudar nada para os técnicos.
+      </p>
+
+      <div className="mb-4 rounded-2xl p-4" style={{ background: p.superficie, border: `1px solid ${p.borda}` }}>
+        <div className="mb-2 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Confirme com seu PIN de administrador</div>
+        <input
+          type="password"
+          inputMode="numeric"
+          maxLength={4}
+          value={pin}
+          onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
+          placeholder="PIN de 4 dígitos"
+          className="w-full rounded-xl px-3 py-2.5 text-[15px] tracking-widest outline-none"
+          style={campo}
+        />
+      </div>
+
+      {erro && <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erro}</p>}
+      {msg && <p className="mb-3 text-[13px]" style={{ color: "#16A34A" }}>{msg}</p>}
+      {carregando && <p className="mb-3 text-[13px]" style={{ color: p.textoSecundario }}>Consultando o banco…</p>}
+
+      <div className="flex flex-col gap-3">
+        {["mecanica", "eletrica", "startup"].map((tipo) => {
+          const rot = ROTINAS[tipo];
+          const noBanco = linhas.find((l) => l.tipo_rotina === tipo);
+          const emUso = cache[tipo];
+          const totalAreas = rot.areas.length;
+          const totalItens = totalItensDe(rot.areas);
+          return (
+            <div key={tipo} className="rounded-2xl p-4" style={{ background: p.superficie, border: `1px solid ${p.borda}` }}>
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-[15px] font-semibold">{rot.label}</span>
+                <span className="rounded px-1.5 py-0.5 text-[10px] font-bold" style={noBanco ? { background: "rgba(22,163,74,0.12)", color: "#16A34A" } : { background: p.superficieAlt, color: p.textoSecundario, border: `1px solid ${p.borda}` }}>
+                  {noBanco ? `banco v${noBanco.versao}` : "só no app"}
+                </span>
+              </div>
+              <p className="text-[12px]" style={{ color: p.textoSecundario }}>
+                Neste aparelho: {totalAreas} áreas · {totalItens} checks · fonte: {emUso ? `banco v${emUso.versao}` : "embutida no app"}
+              </p>
+              {noBanco && (
+                <p className="mt-0.5 text-[11px]" style={{ color: p.textoTerciario }}>
+                  Publicada por {noBanco.publicado_por || "—"} em {isoParaBR(noBanco.publicado_em)}
+                </p>
+              )}
+              <button
+                onClick={() => publicar(tipo)}
+                disabled={publicando !== null || totalAreas === 0}
+                className="mt-3 w-full rounded-xl py-2.5 text-[13px] font-semibold"
+                style={totalAreas === 0 ? { ...campo, opacity: 0.5 } : { background: tema.gradient, color: "#FFFFFF", opacity: publicando === tipo ? 0.7 : 1 }}
+              >
+                {totalAreas === 0 ? "Sem áreas para publicar" : publicando === tipo ? "Publicando…" : noBanco ? "Republicar configuração deste aparelho" : "Publicar no banco"}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function MenuLateral({ aberto, onFechar, paginaAtual, onNavegar, usuario, tema, p, onSair }) {
   const [confirmandoSaida, setConfirmandoSaida] = useState(false);
 
@@ -2629,7 +2789,7 @@ function MenuLateral({ aberto, onFechar, paginaAtual, onNavegar, usuario, tema, 
     { id: "atividades", icon: Camera,       label: "Registro de atividades" },
     { id: "preventivas", icon: FileText,    label: "Preventivas" },
     { id: "dashboard", icon: ScanLine,      label: "Dashboard" },
-  ];
+  ].concat(usuario && usuario.role === "admin" ? [{ id: "admin", icon: Cog, label: "Administração" }] : []);
 
   return (
     <>
@@ -5454,6 +5614,11 @@ function MaintenanceApp() {
   // ── Navegação ─────────────────────────────────────────────────────────────
   const [pagina, setPagina] = useState("checklist"); // checklist | perfil | dashboard | atividades
   const [telaInicial, setTelaInicial] = useState(true);
+  useEffect(() => {
+    sincronizarConfigRotinas().catch((e) => {
+      console.warn("Configuração das rotinas: mantida a versão já guardada neste aparelho.", e);
+    });
+  }, []);
   const [menuAberto, setMenuAberto] = useState(false);
   const [usuarioEditando, setUsuarioEditando] = useState(null);
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
@@ -5519,7 +5684,7 @@ function MaintenanceApp() {
         const raw = localStorage.getItem(chave);
         if (!raw) return;
         const dados = JSON.parse(raw);
-        const areas = tipo === "mecanica" ? AREAS_MECANICA : AREAS_ELETRICA;
+        const areas = ROTINAS[tipo === "mecanica" ? "mecanica" : "eletrica"].areas;
         const total = totalItensDe(areas);
         const concluidos = areas.reduce((acc, a) => {
           const s = dados[a.id];
@@ -5613,7 +5778,7 @@ function MaintenanceApp() {
             const raw = localStorage.getItem(`rotina:${tipo}:${yyyy2}-${mm2}-${dd2}`);
             if (raw) {
               const dados = JSON.parse(raw);
-              const areas = tipo === "mecanica" ? AREAS_MECANICA : AREAS_ELETRICA;
+              const areas = ROTINAS[tipo === "mecanica" ? "mecanica" : "eletrica"].areas;
               const total = totalItensDe(areas);
               const concluidos = areas.reduce((acc, a) => {
                 const s = dados[a.id];
@@ -6597,7 +6762,7 @@ ${reportText}`;
                 className="font-mono text-[11px] font-medium uppercase tracking-wider transition-colors duration-300"
                 style={{ color: tema.accent }}
               >
-                {pagina === "checklist" ? `Rotina — ${rotinaAtual.label}` : pagina === "perfil" ? "Meu perfil" : pagina === "atividades" ? "Registro de atividades" : pagina === "preventivas" ? "Preventivas" : "Dashboard"}
+                {pagina === "checklist" ? `Rotina — ${rotinaAtual.label}` : pagina === "perfil" ? "Meu perfil" : pagina === "atividades" ? "Registro de atividades" : pagina === "preventivas" ? "Preventivas" : pagina === "admin" ? "Administração" : "Dashboard"}
               </div>
               <h1 className="text-[18px] font-bold leading-tight" style={{ color: p.texto }}>
                 {pagina === "checklist"
@@ -6605,6 +6770,7 @@ ${reportText}`;
                   : pagina === "perfil" ? (usuario ? usuario.nome + " " + usuario.sobrenome : "Perfil")
                   : pagina === "atividades" ? "Biblioteca antes/depois"
                   : pagina === "preventivas" ? "Biblioteca de preventivas"
+                  : pagina === "admin" ? "Configuração das rotinas"
                   : "Métricas gerais"}
               </h1>
               <p className="mt-0.5 text-[12px]" style={{ color: p.textoTerciario }}>
@@ -6673,6 +6839,10 @@ ${reportText}`;
         )}
 
         {/* Telas */}
+        {pagina === "admin" && (
+          <PaginaAdmin usuario={usuario} p={p} tema={tema} />
+        )}
+
         {pagina === "preventivas" && (
           <PaginaPreventivas p={p} tema={tema} />
         )}
