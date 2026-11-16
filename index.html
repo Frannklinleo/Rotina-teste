@@ -2319,35 +2319,326 @@ function Semaforo({ cor, tamanho, apagado }) {
   );
 }
 
+// ── Gráficos de tendência (etapa 2) ──
+const CORES_TEC = ["#378ADD", "#1D9E75", "#7F77DD", "#D85A30", "#D4537E", "#BA7517", "#639922", "#888780"];
+const CACHE_SERIES = new Map();
+const MESES_ABREV = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+const MESES_LONGO = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+
+function parseISO(iso) {
+  const q = String(iso).slice(0, 10).split("-").map(Number);
+  return new Date(q[0], q[1] - 1, q[2], 12);
+}
+function addDias(iso, n) {
+  const d = parseISO(iso);
+  d.setDate(d.getDate() + n);
+  return dataISODe(d);
+}
+function janelaDe(grain, hoje) {
+  const h = dataISODe(hoje);
+  if (grain === "dia") return { de: addDias(h, -29), ate: h, agrupar: "day" };
+  if (grain === "semana") return { de: addDias(inicioSemanaISO(hoje), -77), ate: h, agrupar: "week" };
+  if (grain === "mes") return { de: dataISODe(new Date(hoje.getFullYear(), hoje.getMonth() - 11, 1, 12)), ate: h, agrupar: "month" };
+  return { de: `${hoje.getFullYear() - 5}-01-01`, ate: h, agrupar: "year" };
+}
+function gerarPeriodos(grain, hoje, linhas) {
+  const h = dataISODe(hoje);
+  const out = [];
+  if (grain === "dia") { for (let i = 29; i >= 0; i--) out.push(addDias(h, -i)); }
+  else if (grain === "semana") { const ini = inicioSemanaISO(hoje); for (let i = 11; i >= 0; i--) out.push(addDias(ini, -7 * i)); }
+  else if (grain === "mes") { for (let i = 11; i >= 0; i--) out.push(dataISODe(new Date(hoje.getFullYear(), hoje.getMonth() - i, 1, 12))); }
+  else {
+    let min = hoje.getFullYear() - 1;
+    linhas.forEach((r) => { const a = Number(String(r.periodo).slice(0, 4)); if (a < min) min = a; });
+    for (let a = min; a <= hoje.getFullYear(); a++) out.push(`${a}-01-01`);
+  }
+  return out;
+}
+function rotuloEixo(grain, iso) {
+  const q = String(iso).split("-");
+  if (grain === "dia" || grain === "semana") return `${q[2]}/${q[1]}`;
+  if (grain === "mes") return `${MESES_ABREV[Number(q[1]) - 1]}/${q[0].slice(2)}`;
+  return q[0];
+}
+function rotuloTitulo(grain, iso) {
+  const q = String(iso).split("-");
+  if (grain === "dia") return `${q[2]}/${q[1]}/${q[0]}`;
+  if (grain === "semana") return `Semana de ${q[2]}/${q[1]}/${q[0]}`;
+  if (grain === "mes") return `${MESES_LONGO[Number(q[1]) - 1]} de ${q[0]}`;
+  return q[0];
+}
+function fmtNum(v) {
+  return Number(v).toLocaleString("pt-BR", { maximumFractionDigits: 2 });
+}
+function escalaY(min, max) {
+  if (!isFinite(min) || !isFinite(max)) return { lo: 0, hi: 1, ticks: [0, 0.5, 1] };
+  if (min === max) { min -= 1; max += 1; }
+  const pad = (max - min) * 0.1;
+  min -= pad; max += pad;
+  const bruto = (max - min) / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(bruto)));
+  const norm = bruto / mag;
+  const passo = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag;
+  const lo = Math.floor(min / passo) * passo;
+  const hi = Math.ceil(max / passo) * passo;
+  const ticks = [];
+  for (let i = 0; lo + i * passo <= hi + passo / 2; i++) ticks.push(lo + i * passo);
+  return { lo: lo, hi: hi, ticks: ticks };
+}
+function parseLimite(rec) {
+  const m = String(rec || "").match(/^<\s*(\d+(?:[.,]\d+)?)/);
+  return m ? Number(m[1].replace(",", ".")) : null;
+}
+async function buscarSerie(campoId, janela) {
+  const chave = `${campoId}|${janela.agrupar}|${janela.de}|${janela.ate}`;
+  if (CACHE_SERIES.has(chave)) return CACHE_SERIES.get(chave);
+  const rows = await supaFetch("/rpc/dash_series", {
+    method: "POST",
+    body: JSON.stringify({ p_campo: campoId, p_de: janela.de, p_ate: janela.ate, p_agrupar: janela.agrupar }),
+  });
+  CACHE_SERIES.set(chave, rows || []);
+  return rows || [];
+}
+// Todos os campos numéricos da configuração ativa, agrupados por área e por equipamento
+function descobrirNumericos() {
+  const vistos = {};
+  const ordem = [];
+  ["mecanica", "eletrica"].forEach((tipo) => {
+    ROTINAS[tipo].areas.forEach((area) => {
+      area.itens.forEach((it) => {
+        if (typeof it === "string" || !Array.isArray(it.campos)) return;
+        const nums = it.campos.filter((c) => c.tipo === "number");
+        if (nums.length === 0) return;
+        const titulo = it.grupo || it.label;
+        const chave = area.nome + "|" + titulo;
+        if (!vistos[chave]) { vistos[chave] = { chave: chave, area: area.nome, titulo: titulo, membros: {}, ordemM: [] }; ordem.push(chave); }
+        const g = vistos[chave];
+        if (!g.membros[it.label]) { g.membros[it.label] = { label: it.label, campos: {}, ordemC: [] }; g.ordemM.push(it.label); }
+        nums.forEach((c) => {
+          if (!g.membros[it.label].campos[c.id]) g.membros[it.label].ordemC.push(c.id);
+          g.membros[it.label].campos[c.id] = c;
+        });
+      });
+    });
+  });
+  return ordem.map((k) => {
+    const g = vistos[k];
+    return {
+      chave: g.chave, area: g.area, titulo: g.titulo,
+      membros: g.ordemM.map((l) => ({ label: l, campos: g.membros[l].ordemC.map((cid) => g.membros[l].campos[cid]) })),
+    };
+  });
+}
+function rotuloMembro(label) {
+  const num = String(label).match(/(\d+)\s*$/);
+  if (num && /\s/.test(String(label).trim())) return num[1];
+  const partes = String(label).trim().split(/\s+/);
+  return partes.length > 1 ? partes.slice(1).join(" ") : label;
+}
+
+function GraficoLinhas({ periodos, grain, series, limite, unidade, p, tema }) {
+  const [idx, setIdx] = useState(null);
+  const W = 340, H = 190, L = 42, R = 10, T = 10, B = 24;
+  const n = periodos.length;
+  const xs = (i) => (n <= 1 ? L + (W - L - R) / 2 : L + (i / (n - 1)) * (W - L - R));
+  let min = Infinity, max = -Infinity;
+  series.forEach((sr) => sr.y.forEach((v) => { if (v !== null) { if (v < min) min = v; if (v > max) max = v; } }));
+  if (limite !== null && limite !== undefined && isFinite(min)) { if (limite < min) min = limite; if (limite > max) max = limite; }
+  const esc = escalaY(min, max);
+  const ys = (v) => T + (1 - (v - esc.lo) / (esc.hi - esc.lo)) * (H - T - B);
+  const passoLabel = Math.max(1, Math.ceil(n / 6));
+  function mover(e) {
+    const r = e.currentTarget.ownerSVGElement.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width) * W;
+    const i = n <= 1 ? 0 : Math.round(((x - L) / (W - L - R)) * (n - 1));
+    setIdx(Math.max(0, Math.min(n - 1, i)));
+  }
+  const un = unidade ? ` ${unidade}` : "";
+  const dentro = idx !== null && idx < n ? series.filter((sr) => sr.y[idx] !== null) : [];
+  return (
+    <div style={{ position: "relative" }}>
+      <svg width="100%" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Gráfico de linhas" style={{ touchAction: "pan-y", display: "block" }}>
+        {esc.ticks.map((t, i) => (
+          <g key={i}>
+            <line x1={L} y1={ys(t)} x2={W - R} y2={ys(t)} stroke={p.borda} strokeWidth="0.7" />
+            <text x={L - 5} y={ys(t) + 3.5} textAnchor="end" fontSize="10" fill={p.textoTerciario}>{fmtNum(t)}</text>
+          </g>
+        ))}
+        {periodos.map((pe, i) => (i % passoLabel === 0 || i === n - 1) ? (
+          <text key={pe} x={xs(i)} y={H - 6} textAnchor="middle" fontSize="10" fill={p.textoTerciario}>{rotuloEixo(grain, pe)}</text>
+        ) : null)}
+        {limite !== null && limite !== undefined && (
+          <g>
+            <line x1={L} y1={ys(limite)} x2={W - R} y2={ys(limite)} stroke="#DC2626" strokeWidth="1" strokeDasharray="4 3" />
+            <text x={W - R} y={ys(limite) - 3} textAnchor="end" fontSize="10" fill="#DC2626">limite {fmtNum(limite)}</text>
+          </g>
+        )}
+        {series.map((sr) => {
+          let d = "";
+          let ant = false;
+          sr.y.forEach((v, i) => {
+            if (v === null) { ant = false; return; }
+            d += `${ant ? "L" : "M"}${xs(i).toFixed(1)},${ys(v).toFixed(1)} `;
+            ant = true;
+          });
+          return (
+            <g key={sr.id}>
+              <path d={d} fill="none" stroke={sr.cor} strokeWidth={sr.largura || 2} strokeDasharray={sr.tracejado || ""} strokeLinejoin="round" strokeLinecap="round" />
+              {n <= 31 && !sr.tracejado && sr.y.map((v, i) => v === null ? null : <circle key={i} cx={xs(i)} cy={ys(v)} r="2.4" fill={sr.cor} stroke={p.superficie} strokeWidth="1" />)}
+            </g>
+          );
+        })}
+        {idx !== null && idx < n && <line x1={xs(idx)} y1={T} x2={xs(idx)} y2={H - B} stroke={p.bordaForte} strokeWidth="1" />}
+        <rect x={L} y={T} width={W - L - R} height={H - T - B} fill="transparent" onPointerMove={mover} onPointerDown={mover}
+          onPointerLeave={(e) => { if (e.pointerType === "mouse") setIdx(null); }} />
+      </svg>
+      {idx !== null && idx < n && (
+        <div style={{ position: "absolute", top: 0, left: `${Math.max(22, Math.min(78, (xs(idx) / W) * 100))}%`, transform: "translateX(-50%)", background: p.superficie, border: `1px solid ${p.borda}`, borderRadius: 10, padding: "6px 8px", fontSize: 11, boxShadow: "0 4px 14px rgba(23,23,23,0.15)", pointerEvents: "none", minWidth: 120 }}>
+          <div style={{ fontWeight: 700, marginBottom: 2 }}>{rotuloTitulo(grain, periodos[idx])}</div>
+          {dentro.length === 0 && <div style={{ color: p.textoSecundario }}>Sem leituras</div>}
+          {dentro.map((sr) => (
+            <div key={sr.id} style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <span style={{ width: 8, height: 8, borderRadius: "50%", background: sr.cor, display: "inline-block" }} />
+              <span style={{ flex: 1 }}>{sr.nome}</span>
+              <b>{fmtNum(sr.y[idx])}{un}</b>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GraficoEquipamento({ grupo, grain, tick, hoje, chips, desligados, mediaOn, cores, p, tema }) {
+  const [mi, setMi] = useState(0);
+  const [ci, setCi] = useState(0);
+  const membro = grupo.membros[Math.min(mi, grupo.membros.length - 1)];
+  const refCampo = membro.campos.find((c) => /set ?point/i.test(c.label)) || null;
+  const principais = membro.campos.filter((c) => c !== refCampo);
+  const campo = principais[Math.min(ci, principais.length - 1)];
+  const [est, setEst] = useState({ carregando: true, erro: null, linhas: [], ref: [] });
+  const janela = janelaDe(grain, hoje);
+  const refId = refCampo ? refCampo.id : "";
+
+  useEffect(() => {
+    let cancelado = false;
+    setEst((e) => ({ ...e, carregando: true, erro: null }));
+    Promise.all([buscarSerie(campo.id, janela), refId ? buscarSerie(refId, janela) : Promise.resolve([])])
+      .then((r) => { if (!cancelado) setEst({ carregando: false, erro: null, linhas: r[0], ref: r[1] }); })
+      .catch((e) => { if (!cancelado) setEst({ carregando: false, erro: e && e.message ? e.message : "Falha ao carregar o gráfico. O SQL da etapa 2 já foi executado?", linhas: [], ref: [] }); });
+    return () => { cancelado = true; };
+  }, [campo.id, refId, grain, tick]);
+
+  const visiveis = chips.filter((u) => !desligados[u.id]);
+  const idsVis = {};
+  visiveis.forEach((u) => { idsVis[u.id] = true; });
+  const periodos = gerarPeriodos(grain, hoje, est.linhas);
+  const pos = {};
+  periodos.forEach((pe, i) => { pos[pe] = i; });
+  const porUser = {};
+  const soma = periodos.map(() => ({ s: 0, n: 0 }));
+  est.linhas.forEach((r) => {
+    if (!idsVis[r.usuario_id]) return;
+    const i = pos[r.periodo];
+    if (i === undefined) return;
+    if (!porUser[r.usuario_id]) porUser[r.usuario_id] = periodos.map(() => null);
+    const v = Number(r.media);
+    porUser[r.usuario_id][i] = v;
+    soma[i].s += v * Number(r.n);
+    soma[i].n += Number(r.n);
+  });
+  const series = visiveis.filter((u) => porUser[u.id]).map((u) => ({ id: u.id, nome: u.nome, cor: cores[u.id], y: porUser[u.id] }));
+  if (mediaOn && series.length > 0) series.push({ id: "media", nome: "Média", cor: p.texto, tracejado: "5 4", largura: 2, y: soma.map((x) => (x.n > 0 ? x.s / x.n : null)) });
+  if (refCampo) {
+    const sp = periodos.map(() => ({ s: 0, n: 0 }));
+    est.ref.forEach((r) => { const i = pos[r.periodo]; if (i === undefined) return; sp[i].s += Number(r.media) * Number(r.n); sp[i].n += Number(r.n); });
+    if (sp.some((x) => x.n > 0)) series.push({ id: "ref", nome: refCampo.label, cor: tema.accent, tracejado: "2 3", largura: 2, y: sp.map((x) => (x.n > 0 ? x.s / x.n : null)) });
+  }
+  const unidade = String(campo.unidade || "").trim();
+  const chipEstilo = (ativo) => (ativo ? { background: tema.accent, color: "#FFFFFF" } : { background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}` });
+
+  return (
+    <div>
+      {grupo.membros.length > 1 && (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {grupo.membros.map((m, i) => (
+            <button key={m.label} onClick={() => setMi(i)} className="rounded-lg px-2.5 py-1.5 text-[12px] font-semibold" style={chipEstilo(i === mi)}>{rotuloMembro(m.label)}</button>
+          ))}
+        </div>
+      )}
+      {principais.length > 1 && (
+        <div className="mb-2 flex flex-wrap gap-1.5">
+          {principais.map((c, i) => (
+            <button key={c.id} onClick={() => setCi(i)} className="rounded-lg px-2.5 py-1.5 text-[12px] font-semibold" style={chipEstilo(i === ci)}>{c.label}</button>
+          ))}
+        </div>
+      )}
+      <div className="mb-1 text-[11px]" style={{ color: p.textoSecundario }}>{membro.label} · {campo.label}{unidade ? ` (${unidade})` : ""}</div>
+      {est.carregando && <div className="flex h-[150px] items-center justify-center text-[12px]" style={{ color: p.textoSecundario }}>Carregando…</div>}
+      {!est.carregando && est.erro && <p className="text-[12px]" style={{ color: "#DC2626" }}>{est.erro}</p>}
+      {!est.carregando && !est.erro && series.length === 0 && (
+        <div className="flex h-[120px] items-center justify-center text-center text-[12px]" style={{ color: p.textoSecundario }}>
+          {visiveis.length === 0 ? "Selecione ao menos um técnico." : "Sem leituras neste período."}
+        </div>
+      )}
+      {!est.carregando && !est.erro && series.length > 0 && (
+        <>
+          <GraficoLinhas periodos={periodos} grain={grain} series={series} limite={parseLimite(campo.recomendado)} unidade={unidade} p={p} tema={tema} />
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px]" style={{ color: p.textoSecundario }}>
+            {series.map((sr) => (
+              <span key={sr.id} className="flex items-center gap-1.5">
+                <span style={{ display: "inline-block", width: 14, height: 0, borderTop: `3px ${sr.tracejado ? "dashed" : "solid"} ${sr.cor}` }} />{sr.nome}
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p }) {
   const ehAdmin = !!(usuario && usuario.role === "admin");
   const [usuarios, setUsuarios] = useState([]);
   const [comp, setComp] = useState([]);
+  const [ultima, setUltima] = useState({});
   const [statusMapa, setStatusMapa] = useState({});
   const [carregando, setCarregando] = useState(true);
   const [erroEquipe, setErroEquipe] = useState(null);
   const [erroStatus, setErroStatus] = useState(null);
   const [atualizadoEm, setAtualizadoEm] = useState(null);
+  const [grain, setGrain] = useState("dia");
+  const [desligados, setDesligados] = useState({});
+  const [mediaOn, setMediaOn] = useState(true);
+  const [abertos, setAbertos] = useState({});
+  const [tick, setTick] = useState(0);
 
   const desc = useMemo(() => descobrirCamposStatus(), [refreshKey]);
+  const numericos = useMemo(() => descobrirNumericos(), [refreshKey]);
   const hojeISO = dataISODe(today);
   const semIni = inicioSemanaISO(today);
   const mes = limitesMesISO(today);
 
   async function carregar() {
+    CACHE_SERIES.clear();
+    setTick((t) => t + 1);
     setCarregando(true);
     setErroEquipe(null);
     setErroStatus(null);
     try {
       const ini = semIni < mes.ini ? semIni : mes.ini;
-      const [us, cs] = await Promise.all([
+      const [us, cs, ul] = await Promise.all([
         supaGetTodosUsuarios(),
         supaFetch(`/rotinas_compartilhadas?data=gte.${ini}&select=usuario_id,tipo_rotina,data`),
+        supaFetch("/rpc/dash_ultima_atividade", { method: "POST", body: "{}" }),
       ]);
       setUsuarios(us || []);
       setComp(cs || []);
+      const m = {};
+      (ul || []).forEach((r) => { m[r.usuario_id] = r.ultima; });
+      setUltima(m);
     } catch (e) {
-      setErroEquipe(e && e.message ? e.message : "Falha ao carregar a equipe.");
+      setErroEquipe(e && e.message ? e.message : "Falha ao carregar a equipe. O SQL da etapa 2 já foi executado?");
     }
     try {
       setStatusMapa(await buscarStatusEquipamentos(desc.consultas));
@@ -2359,6 +2650,7 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
   }
   useEffect(() => { carregar(); }, [refreshKey]);
 
+  const SETE_DIAS = 7 * 86400000;
   const cards = usuarios.map((u) => {
     const sem = {}, mesm = {};
     let hoje = false;
@@ -2369,10 +2661,30 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
       if (c.data >= mes.ini && c.data <= mes.fim) mesm[k] = true;
       if (c.data === hojeISO) hoje = true;
     });
-    return { u: u, semana: Object.keys(sem).length, mes: Object.keys(mesm).length, hoje: hoje };
-  }).sort((a, b) => b.mes - a.mes || b.semana - a.semana || String(a.u.nome).localeCompare(String(b.u.nome)));
+    const ult = ultima[u.id] ? new Date(ultima[u.id]).getTime() : 0;
+    return { u: u, semana: Object.keys(sem).length, mes: Object.keys(mesm).length, hoje: hoje, ult: ult, ativo: ult > 0 && Date.now() - ult <= SETE_DIAS };
+  }).sort((a, b) => {
+    if (a.ativo !== b.ativo) return a.ativo ? -1 : 1;
+    if (a.ativo) return b.mes - a.mes || b.semana - a.semana || String(a.u.nome).localeCompare(String(b.u.nome));
+    return b.ult - a.ult || String(a.u.nome).localeCompare(String(b.u.nome));
+  });
+
+  // cor fixa por técnico (ordem estável por id) e chips do período escolhido
+  const cores = {};
+  usuarios.slice().sort((a, b) => String(a.id).localeCompare(String(b.id))).forEach((u, i) => { cores[u.id] = CORES_TEC[i % CORES_TEC.length]; });
+  const janela = janelaDe(grain, today);
+  const chips = usuarios
+    .filter((u) => ultima[u.id] && new Date(ultima[u.id]).getTime() >= parseISO(janela.de).getTime())
+    .sort((a, b) => String(a.nome).localeCompare(String(b.nome)));
 
   const cartao = { background: p.superficie, border: `1px solid ${p.borda}` };
+  const rotuloSecao = "mb-1 font-mono text-[11px] font-medium uppercase tracking-wider";
+  const destaques = numericos.filter((g) => /^(vaporeira|queimador)/i.test(semAcento(g.titulo)));
+  const outros = numericos.filter((g) => destaques.indexOf(g) < 0);
+  const areasOrdem = [];
+  outros.forEach((g) => { if (areasOrdem.indexOf(g.area) < 0) areasOrdem.push(g.area); });
+  const tituloCard = (g) => (/vaporeira/i.test(g.titulo) ? "Pressão das vaporeiras" : /queimador/i.test(g.titulo) ? "Queimadores: temperatura e set point" : g.titulo);
+  const propsGrafico = { grain: grain, tick: tick, hoje: today, chips: chips, desligados: desligados, mediaOn: mediaOn, cores: cores, p: p, tema: tema };
 
   return (
     <div className="pb-24">
@@ -2385,16 +2697,15 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
         </button>
       </div>
 
-      <div className="mb-1 font-mono text-[11px] font-medium uppercase tracking-wider" style={{ color: p.textoTerciario }}>Equipe</div>
-      <p className="mb-3 text-[12px]" style={{ color: p.textoSecundario }}>Rotina concluída é a rotina enviada pelo WhatsApp.</p>
-      {erroEquipe && (
-        <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erroEquipe}</p>
-      )}
+      <div className={rotuloSecao} style={{ color: p.textoTerciario }}>Equipe</div>
+      <p className="mb-3 text-[12px]" style={{ color: p.textoSecundario }}>Rotina concluída é a rotina enviada pelo WhatsApp. Quem não usa o app há mais de 7 dias fica por último.</p>
+      {erroEquipe && <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erroEquipe}</p>}
       <div className="-mx-4 mb-6 flex snap-x gap-3 overflow-x-auto px-4 pb-2">
         {cards.map((c) => {
           const ini = (String(c.u.nome || "?").charAt(0) + String(c.u.sobrenome || "").charAt(0)).toUpperCase();
+          const diasSem = c.ult > 0 ? Math.floor((Date.now() - c.ult) / 86400000) : null;
           return (
-            <div key={c.u.id} className="relative w-[158px] shrink-0 snap-start rounded-2xl p-3" style={cartao}>
+            <div key={c.u.id} className="relative w-[158px] shrink-0 snap-start rounded-2xl p-3" style={{ ...cartao, opacity: c.ativo ? 1 : 0.6 }}>
               <div className="mb-3 flex items-center gap-2">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full text-[13px] font-bold" style={{ background: tema.accentSoft, color: tema.accent, border: `1px solid ${tema.accentBorder}` }}>
                   {c.u.foto_url ? <img src={c.u.foto_url} alt="" className="h-full w-full object-cover" /> : ini}
@@ -2403,8 +2714,8 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
               </div>
               <div className="flex items-baseline justify-between text-[12px]"><span style={{ color: p.textoSecundario }}>Semana</span><span className="text-[18px] font-bold">{c.semana}</span></div>
               <div className="flex items-baseline justify-between text-[12px]"><span style={{ color: p.textoSecundario }}>Mês</span><span className="text-[18px] font-bold">{c.mes}</span></div>
-              <div className="mt-2 text-[11px] font-semibold" style={{ color: c.hoje ? p.sucesso : p.alerta }}>
-                {c.hoje ? "Enviou hoje" : "Ainda não enviou hoje"}
+              <div className="mt-2 text-[11px] font-semibold" style={{ color: c.ativo ? (c.hoje ? p.sucesso : p.alerta) : p.textoTerciario }}>
+                {c.ativo ? (c.hoje ? "Enviou hoje" : "Ainda não enviou hoje") : (diasSem === null ? "Sem registros" : `Sem uso há ${diasSem} d`)}
               </div>
               {ehAdmin && (
                 <button onClick={() => onEditarUsuario(c.u)} className="absolute right-2 top-2 rounded-full p-1.5" style={{ color: p.textoTerciario }} aria-label="Editar usuário">
@@ -2414,19 +2725,13 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
             </div>
           );
         })}
-        {!carregando && cards.length === 0 && !erroEquipe && (
-          <p className="text-[13px]" style={{ color: p.textoSecundario }}>Nenhum usuário encontrado.</p>
-        )}
+        {!carregando && cards.length === 0 && !erroEquipe && <p className="text-[13px]" style={{ color: p.textoSecundario }}>Nenhum usuário encontrado.</p>}
       </div>
 
-      <div className="mb-1 font-mono text-[11px] font-medium uppercase tracking-wider" style={{ color: p.textoTerciario }}>Agora na planta</div>
-      <p className="mb-3 text-[12px]" style={{ color: p.textoSecundario }}>
-        Situação informada na última rotina concluída de cada equipamento. Não é leitura de sensor.
-      </p>
-      {erroStatus && (
-        <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erroStatus}</p>
-      )}
-      <div className="flex flex-col gap-3">
+      <div className={rotuloSecao} style={{ color: p.textoTerciario }}>Agora na planta</div>
+      <p className="mb-3 text-[12px]" style={{ color: p.textoSecundario }}>Situação informada na última rotina concluída de cada equipamento. Não é leitura de sensor.</p>
+      {erroStatus && <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erroStatus}</p>}
+      <div className="mb-6 flex flex-col gap-3">
         {desc.grupos.map((g, gi) => {
           const itens = g.itens.map((it) => ({ it: it, reg: statusMapa[it.id] }));
           const recentes = itens.filter((x) => x.reg).sort((a, b) => String(b.reg.quando).localeCompare(String(a.reg.quando)));
@@ -2437,11 +2742,7 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
             <div key={g.titulo} className="rounded-2xl p-4" style={cartao}>
               <div className="mb-3 flex items-baseline justify-between gap-2">
                 <span className={destaque ? "text-[15px] font-semibold" : "text-[14px] font-semibold"}>{g.titulo}</span>
-                {ultimo && (
-                  <span className="text-right text-[11px]" style={{ color: p.textoSecundario }}>
-                    Último registro: {ultimo.quem}, {quandoCurto(ultimo.quando)}
-                  </span>
-                )}
+                {ultimo && <span className="text-right text-[11px]" style={{ color: p.textoSecundario }}>Último registro: {ultimo.quem}, {quandoCurto(ultimo.quando)}</span>}
               </div>
               <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.min(g.itens.length, 5)}, minmax(0, 1fr))` }}>
                 {itens.map((x) => {
@@ -2452,11 +2753,7 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
                       <Semaforo cor={COR_STATUS[chave]} tamanho={tam} apagado={chave === "sem" || velho} />
                       <span className="mt-1 text-[12px] font-semibold">{rotuloCurtoEquip(x.it.label, g.titulo)}</span>
                       <span className="text-[10px]" style={{ color: chave === "sem" ? p.textoTerciario : COR_STATUS[chave] }}>{ROTULO_STATUS[chave]}</span>
-                      {x.reg && (
-                        <span className="text-[10px]" style={{ color: velho ? p.alerta : p.textoTerciario }}>
-                          {velho ? `desatualizado · ${idadeCurta(x.reg.quando)}` : `há ${idadeCurta(x.reg.quando)}`}
-                        </span>
-                      )}
+                      {x.reg && <span className="text-[10px]" style={{ color: velho ? p.alerta : p.textoTerciario }}>{velho ? `desatualizado · ${idadeCurta(x.reg.quando)}` : `há ${idadeCurta(x.reg.quando)}`}</span>}
                     </div>
                   );
                 })}
@@ -2464,10 +2761,62 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
             </div>
           );
         })}
-        {!carregando && desc.grupos.length === 0 && (
-          <p className="text-[13px]" style={{ color: p.textoSecundario }}>Nenhum equipamento com status configurado.</p>
-        )}
+        {!carregando && desc.grupos.length === 0 && <p className="text-[13px]" style={{ color: p.textoSecundario }}>Nenhum equipamento com status configurado.</p>}
       </div>
+
+      {/* filtros fixos dos gráficos */}
+      <div className="sticky top-0 z-20 -mx-4 mb-3 px-4 pb-2 pt-2" style={{ background: p.fundo }}>
+        <div className="rounded-2xl p-2.5" style={cartao}>
+          <div className="mb-2 flex gap-1 rounded-xl p-1" style={{ background: p.superficieAlt }}>
+            {[["dia", "Dia"], ["semana", "Semana"], ["mes", "Mês"], ["ano", "Ano"]].map((op) => (
+              <button key={op[0]} onClick={() => setGrain(op[0])} className="flex-1 rounded-lg py-1.5 text-[12px] font-semibold" style={grain === op[0] ? { background: tema.accent, color: "#FFFFFF" } : { color: p.textoSecundario }}>{op[1]}</button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {chips.map((u) => {
+              const ligado = !desligados[u.id];
+              return (
+                <button key={u.id} onClick={() => setDesligados((d) => ({ ...d, [u.id]: !d[u.id] }))} className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold" style={{ border: `1px solid ${ligado ? cores[u.id] : p.borda}`, color: ligado ? p.texto : p.textoTerciario, background: ligado ? p.superficie : "transparent" }}>
+                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: ligado ? cores[u.id] : p.bordaForte, display: "inline-block" }} />{u.nome}
+                </button>
+              );
+            })}
+            <button onClick={() => setMediaOn(!mediaOn)} className="rounded-full px-2.5 py-1 text-[12px] font-semibold" style={mediaOn ? { background: p.texto, color: p.fundo } : { border: `1px solid ${p.borda}`, color: p.textoSecundario }}>Média</button>
+          </div>
+        </div>
+      </div>
+
+      <div className={rotuloSecao} style={{ color: p.textoTerciario }}>Tendências</div>
+      <p className="mb-3 text-[12px]" style={{ color: p.textoSecundario }}>Toque ou arraste sobre o gráfico para ver os valores. A média considera os técnicos selecionados.</p>
+      <div className="mb-6 flex flex-col gap-3">
+        {destaques.map((g) => (
+          <div key={g.chave} className="rounded-2xl p-4" style={cartao}>
+            <div className="mb-2 text-[14px] font-semibold">{tituloCard(g)}</div>
+            <GraficoEquipamento grupo={g} {...propsGrafico} />
+          </div>
+        ))}
+      </div>
+
+      <div className={rotuloSecao} style={{ color: p.textoTerciario }}>Leituras por área</div>
+      {areasOrdem.map((area) => (
+        <div key={area} className="mb-4">
+          <div className="mb-2 mt-3 text-[13px] font-semibold" style={{ color: tema.accent }}>{area}</div>
+          <div className="flex flex-col gap-2">
+            {outros.filter((g) => g.area === area).map((g) => {
+              const aberto = !!abertos[g.chave];
+              return (
+                <div key={g.chave} className="rounded-2xl" style={cartao}>
+                  <button onClick={() => setAbertos((a) => ({ ...a, [g.chave]: !a[g.chave] }))} className="flex w-full items-center justify-between px-4 py-3 text-left">
+                    <span className="text-[14px] font-semibold">{g.titulo}</span>
+                    <ChevronRight size={16} color={p.textoTerciario} style={{ transform: aberto ? "rotate(90deg)" : "none" }} />
+                  </button>
+                  {aberto && <div className="px-4 pb-4"><GraficoEquipamento grupo={g} {...propsGrafico} /></div>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
