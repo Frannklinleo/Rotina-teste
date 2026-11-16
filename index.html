@@ -79,6 +79,7 @@ const Layers = makeIcon("Layers");
 const Flame = makeIcon("Flame");
 const Factory = makeIcon("Factory");
 const Cog = makeIcon("Cog");
+const RefreshCw = makeIcon("RefreshCw");
 const Wrench = makeIcon("Wrench");
 const Boxes = makeIcon("Boxes");
 const ArrowLeftRight = makeIcon("ArrowLeftRight");
@@ -222,8 +223,46 @@ async function supaUpsertRegistro(registro) {
   return supaFetch(`/registros_diarios?on_conflict=${onConflict}`, {
     method: "POST",
     headers: { "Prefer": "resolution=merge-duplicates,return=representation" },
-    body: JSON.stringify(registro),
+    // atualizado_em acompanha cada salvamento (alimenta o "último registro" do dashboard)
+    body: JSON.stringify({ ...registro, atualizado_em: new Date().toISOString() }),
   });
+}
+
+// Rotina concluída = rotina compartilhada (WhatsApp). Uma linha por técnico, rotina e dia.
+const CHAVE_PENDENTES_COMP = "pendentes_compartilhamento";
+function dataISODe(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+async function enviarCompartilhamento(reg) {
+  return supaFetch("/rotinas_compartilhadas?on_conflict=usuario_id,tipo_rotina,data", {
+    method: "POST",
+    headers: { "Prefer": "resolution=ignore-duplicates,return=minimal" },
+    body: JSON.stringify(reg),
+  });
+}
+function lerPendentesComp() {
+  try { return JSON.parse(localStorage.getItem(CHAVE_PENDENTES_COMP) || "[]"); }
+  catch (e) { console.warn("Fila de compartilhamentos inválida:", e); return []; }
+}
+async function registrarCompartilhamentoRemoto(reg) {
+  try {
+    await enviarCompartilhamento(reg);
+  } catch (e) {
+    console.warn("Compartilhamento não registrado agora; será reenviado.", e);
+    const fila = lerPendentesComp();
+    fila.push(reg);
+    localStorage.setItem(CHAVE_PENDENTES_COMP, JSON.stringify(fila));
+  }
+}
+async function enviarPendentesCompartilhamento() {
+  const fila = lerPendentesComp();
+  if (fila.length === 0) return;
+  const restantes = [];
+  for (const reg of fila) {
+    try { await enviarCompartilhamento(reg); }
+    catch (e) { console.warn("Reenvio de compartilhamento falhou:", e); restantes.push(reg); }
+  }
+  localStorage.setItem(CHAVE_PENDENTES_COMP, JSON.stringify(restantes));
 }
 
 // Registra uma anomalia confirmada pelo usuário (pop-up Sim/Não na observação da área)
@@ -2172,461 +2211,262 @@ function ModalEditarUsuario({ usuarioAlvo, onClose, onSalvo, tema, p }) {
 }
 
 // ----------------------------------------------------------------------------
-// TELA DASHBOARD
+// TELA DASHBOARD (etapa 1: equipe e situação dos equipamentos)
 // ----------------------------------------------------------------------------
+
+function semAcento(t) {
+  return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+function inicioSemanaISO(hoje) {
+  const d = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate(), 12);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return dataISODe(d);
+}
+function limitesMesISO(hoje) {
+  const ini = new Date(hoje.getFullYear(), hoje.getMonth(), 1, 12);
+  const fim = new Date(hoje.getFullYear(), hoje.getMonth() + 1, 0, 12);
+  return { ini: dataISODe(ini), fim: dataISODe(fim) };
+}
+function chaveStatus(v) {
+  const t = semAcento(v);
+  if (t.indexOf("oper") === 0) return "operando";
+  if (t.indexOf("par") === 0) return "parada";
+  if (t.indexOf("manut") === 0) return "manutencao";
+  return "sem";
+}
+const COR_STATUS = { operando: "#1E9E5A", parada: "#DC2626", manutencao: "#EA8A1E", sem: "#9A9A9A" };
+const ROTULO_STATUS = { operando: "Operando", parada: "Parada", manutencao: "Manutenção", sem: "Sem registro" };
+function quandoCurto(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const hoje = dataISODe(new Date());
+  const ontem = dataISODe(new Date(Date.now() - 86400000));
+  const dia = dataISODe(d);
+  const hora = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (dia === hoje) return `hoje ${hora}`;
+  if (dia === ontem) return `ontem ${hora}`;
+  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")} ${hora}`;
+}
+function idadeCurta(iso) {
+  const ms = Date.now() - new Date(iso).getTime();
+  if (isNaN(ms)) return "";
+  const min = Math.max(0, Math.round(ms / 60000));
+  if (min < 60) return `${min} min`;
+  const h = Math.round(min / 60);
+  if (h < 48) return `${h} h`;
+  return `${Math.round(h / 24)} d`;
+}
+// Descobre, na configuração ativa das rotinas, todos os campos de status de equipamento
+function descobrirCamposStatus() {
+  const grupos = {};
+  const ordem = [];
+  const consultas = {};
+  ["mecanica", "eletrica"].forEach((tipo) => {
+    ROTINAS[tipo].areas.forEach((area) => {
+      area.itens.forEach((it) => {
+        if (typeof it === "string" || !Array.isArray(it.campos)) return;
+        it.campos.forEach((c) => {
+          if (!/_status$/.test(c.id)) return;
+          const titulo = it.grupo || it.label;
+          if (!grupos[titulo]) { grupos[titulo] = {}; ordem.push(titulo); }
+          if (!grupos[titulo][c.id]) grupos[titulo][c.id] = { id: c.id, label: it.label };
+          const chave = tipo + "|" + area.id;
+          if (!consultas[chave]) consultas[chave] = { tipo: tipo, areaId: area.id, campos: [] };
+          if (consultas[chave].campos.indexOf(c.id) < 0) consultas[chave].campos.push(c.id);
+        });
+      });
+    });
+  });
+  const lista = ordem.map((t) => ({ titulo: t, itens: Object.keys(grupos[t]).map((k) => grupos[t][k]) }));
+  lista.sort((a, b) => (/bomba/i.test(b.titulo) ? 1 : 0) - (/bomba/i.test(a.titulo) ? 1 : 0));
+  return { grupos: lista, consultas: Object.keys(consultas).map((k) => consultas[k]) };
+}
+async function buscarStatusEquipamentos(consultas) {
+  const mapa = {};
+  const respostas = await Promise.all(consultas.map((q) => {
+    const aliases = q.campos.map((c, i) => `c${i}:valores->>${c}`).join(",");
+    return supaFetch(`/registros_diarios?tipo_rotina=eq.${q.tipo}&area_id=eq.${q.areaId}&select=usuario_nome,atualizado_em,${aliases}&order=data.desc,atualizado_em.desc&limit=40`);
+  }));
+  respostas.forEach((rows, qi) => {
+    const q = consultas[qi];
+    (rows || []).forEach((r) => {
+      q.campos.forEach((c, i) => {
+        const v = r["c" + i];
+        if (v === null || v === undefined || String(v).trim() === "") return;
+        const ant = mapa[c];
+        if (!ant || String(r.atualizado_em) > String(ant.quando)) mapa[c] = { valor: String(v), quem: r.usuario_nome, quando: r.atualizado_em };
+      });
+    });
+  });
+  return mapa;
+}
+function rotuloCurtoEquip(label, titulo) {
+  const num = String(label).match(/(\d+)\s*$/);
+  if (num) return num[1];
+  return String(label).replace(new RegExp("^" + titulo.replace(/s$/i, ""), "i"), "").trim() || label;
+}
+
+function Semaforo({ cor, tamanho, apagado }) {
+  return (
+    <span
+      style={{
+        display: "inline-block", width: tamanho, height: tamanho, borderRadius: "50%", background: cor,
+        boxShadow: apagado ? "none" : `0 0 ${Math.round(tamanho * 0.6)}px ${cor}66`,
+        opacity: apagado ? 0.4 : 1, border: "2px solid rgba(255,255,255,0.55)",
+      }}
+    />
+  );
+}
 
 function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p }) {
   const ehAdmin = !!(usuario && usuario.role === "admin");
-  const [dados, setDados] = useState(null);
+  const [usuarios, setUsuarios] = useState([]);
+  const [comp, setComp] = useState([]);
+  const [statusMapa, setStatusMapa] = useState({});
   const [carregando, setCarregando] = useState(true);
-  const [periodo, setPeriodo] = useState(7); // 7 ou 30 dias
+  const [erroEquipe, setErroEquipe] = useState(null);
+  const [erroStatus, setErroStatus] = useState(null);
+  const [atualizadoEm, setAtualizadoEm] = useState(null);
 
-  useEffect(() => {
-    async function carregar() {
-      setCarregando(true);
-      try {
-        const registros = await supaGetHistorico(periodo);
-        const usuarios = await supaGetTodosUsuarios();
-        const anomalias = await supaGetTodasAnomalias(periodo);
-        setDados({ registros: registros || [], usuarios: usuarios || [], anomalias: anomalias || [] });
-      } catch (_) {
-        setDados({ registros: [], usuarios: [], anomalias: [] });
-      }
-      setCarregando(false);
+  const desc = useMemo(() => descobrirCamposStatus(), [refreshKey]);
+  const hojeISO = dataISODe(today);
+  const semIni = inicioSemanaISO(today);
+  const mes = limitesMesISO(today);
+
+  async function carregar() {
+    setCarregando(true);
+    setErroEquipe(null);
+    setErroStatus(null);
+    try {
+      const ini = semIni < mes.ini ? semIni : mes.ini;
+      const [us, cs] = await Promise.all([
+        supaGetTodosUsuarios(),
+        supaFetch(`/rotinas_compartilhadas?data=gte.${ini}&select=usuario_id,tipo_rotina,data`),
+      ]);
+      setUsuarios(us || []);
+      setComp(cs || []);
+    } catch (e) {
+      setErroEquipe(e && e.message ? e.message : "Falha ao carregar a equipe.");
     }
-    carregar();
-  }, [periodo, refreshKey]);
-
-  if (carregando) {
-    return (
-      <div className="flex flex-col items-center gap-3 py-16">
-        <div className="text-[13px]" style={{ color: p.textoTerciario }}>Carregando dados...</div>
-      </div>
-    );
+    try {
+      setStatusMapa(await buscarStatusEquipamentos(desc.consultas));
+    } catch (e) {
+      setErroStatus(e && e.message ? e.message : "Falha ao carregar os equipamentos.");
+    }
+    setAtualizadoEm(new Date());
+    setCarregando(false);
   }
+  useEffect(() => { carregar(); }, [refreshKey]);
 
-  const { registros, usuarios, anomalias } = dados;
-
-  // ── Métricas gerais ──────────────────────────────────────────────────────
-  const totalChecked = registros.reduce((a, r) => a + (r.checked_items ? r.checked_items.filter(Boolean).length : 0), 0);
-  const totalItens   = registros.reduce((a, r) => a + (r.checked_items ? r.checked_items.length : 0), 0);
-  const taxaGeral    = totalItens ? Math.round((totalChecked / totalItens) * 100) : 0;
-  const diasComDados = new Set(registros.map((r) => r.data)).size;
-
-  // ── Progresso por usuário (hoje) ─────────────────────────────────────────
-  const hoje = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}-${String(today.getDate()).padStart(2,"0")}`;
-  const registrosHoje = registros.filter((r) => r.data === hoje);
-  const porUsuarioHoje = {};
-  registrosHoje.forEach((r) => {
-    if (!porUsuarioHoje[r.usuario_nome]) porUsuarioHoje[r.usuario_nome] = { checked: 0, total: 0, rotinas: new Set() };
-    porUsuarioHoje[r.usuario_nome].checked += r.checked_items ? r.checked_items.filter(Boolean).length : 0;
-    porUsuarioHoje[r.usuario_nome].total   += r.checked_items ? r.checked_items.length : 0;
-    porUsuarioHoje[r.usuario_nome].rotinas.add(r.tipo_rotina);
-  });
-
-  // ── Progresso diário (últimos N dias) ────────────────────────────────────
-  const porDia = {};
-  registros.forEach((r) => {
-    if (!porDia[r.data]) porDia[r.data] = { checked: 0, total: 0 };
-    porDia[r.data].checked += r.checked_items ? r.checked_items.filter(Boolean).length : 0;
-    porDia[r.data].total   += r.checked_items ? r.checked_items.length : 0;
-  });
-  const diasOrdenados = Object.keys(porDia).sort().slice(-periodo);
-  const maxBarDia = Math.max(...diasOrdenados.map((d) => porDia[d].total), 1);
-
-  // ── Indicadores de equipamentos ──────────────────────────────────────────
-  const valoresEq = {};
-  registros.forEach((r) => {
-    const v = r.valores || {};
-    Object.entries(v).forEach(([k, val]) => {
-      if (!valoresEq[k]) valoresEq[k] = [];
-      if (val && val.toString().trim()) valoresEq[k].push({ data: r.data, val: parseFloat(val) || val });
+  const cards = usuarios.map((u) => {
+    const sem = {}, mesm = {};
+    let hoje = false;
+    comp.forEach((c) => {
+      if (c.usuario_id !== u.id) return;
+      const k = c.tipo_rotina + "|" + c.data;
+      if (c.data >= semIni && c.data <= hojeISO) sem[k] = true;
+      if (c.data >= mes.ini && c.data <= mes.fim) mesm[k] = true;
+      if (c.data === hojeISO) hoje = true;
     });
-  });
+    return { u: u, semana: Object.keys(sem).length, mes: Object.keys(mesm).length, hoje: hoje };
+  }).sort((a, b) => b.mes - a.mes || b.semana - a.semana || String(a.u.nome).localeCompare(String(b.u.nome)));
 
-  // Queimadores: temperatura média
-  const queimadoresTemp = [1,2,3].map((n) => {
-    const chave = `queimador${n}_temp`;
-    const leituras = (valoresEq[chave] || []).filter((x) => !isNaN(x.val));
-    const media = leituras.length ? Math.round(leituras.reduce((a,x) => a + x.val, 0) / leituras.length) : null;
-    return { nome: `Q${n}`, media, leituras };
-  });
-
-  // Bombas de vácuo: status mais recente
-  const bombasStatus = [1,2,3,4,5].map((n) => {
-    const chave = `bombavacuo${n}_status`;
-    const leituras = valoresEq[chave] || [];
-    const ultimo = leituras.length ? leituras[leituras.length - 1].val : null;
-    return { nome: `BV${n}`, status: ultimo };
-  });
-
-  const corStatus = (s) => s === "Operando" ? p.sucesso : s === "Manutenção" ? p.alerta : p.textoTerciario;
-  const labelRotina = (r) => r === "mecanica" ? "Mecânica" : r === "eletrica" ? "Elétrica" : "Start up";
-  const corRotina   = (r) => r === "mecanica" ? TEMAS.mecanica.accent : r === "eletrica" ? TEMAS.eletrica.accent : TEMAS.startup.accent;
-
-  // ── Anomalias agregadas ──────────────────────────────────────────────────
-  const anomaliasPorArea = {};
-  (anomalias || []).forEach((a) => {
-    const chave = a.area_nome;
-    anomaliasPorArea[chave] = (anomaliasPorArea[chave] || 0) + 1;
-  });
-  const rankingAreas = Object.entries(anomaliasPorArea)
-    .map(([area, count]) => ({ area, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 8);
-
-  const anomaliasRecentes = (anomalias || []).slice(0, 10);
-
-  // ── Ranking de usuários (por itens concluídos no período selecionado) ────
-  const porUsuarioPeriodo = {};
-  registros.forEach((r) => {
-    const chave = r.usuario_nome;
-    if (!porUsuarioPeriodo[chave]) {
-      porUsuarioPeriodo[chave] = { checked: 0, total: 0, dias: new Set(), usuario_id: r.usuario_id };
-    }
-    porUsuarioPeriodo[chave].checked += r.checked_items ? r.checked_items.filter(Boolean).length : 0;
-    porUsuarioPeriodo[chave].total   += r.checked_items ? r.checked_items.length : 0;
-    porUsuarioPeriodo[chave].dias.add(r.data);
-  });
-
-  const ranking = Object.entries(porUsuarioPeriodo)
-    .map(([nome, d]) => ({
-      nome,
-      checked: d.checked,
-      total: d.total,
-      dias: d.dias.size,
-      pct: d.total ? Math.round((d.checked / d.total) * 100) : 0,
-      usuario_id: d.usuario_id,
-    }))
-    .sort((a, b) => b.checked - a.checked || b.dias - a.dias);
-
-  const usuarioFoto = (id) => {
-    const u = usuarios.find((x) => x.id === id);
-    return u ? u.foto_url : null;
-  };
-
-  const medalha = (pos) => pos === 0 ? "🥇" : pos === 1 ? "🥈" : pos === 2 ? "🥉" : null;
-
-  const cardStyle = { background: p.superficie, border: `1px solid ${p.borda}`, borderRadius: "24px", padding: "20px", boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none" };
+  const cartao = { background: p.superficie, border: `1px solid ${p.borda}` };
 
   return (
-    <div className="flex flex-col gap-4 pb-8">
-
-      {/* Seletor de período */}
-      <div className="flex rounded-2xl p-1" style={{ background: p.superficie, border: `1px solid ${p.borda}` }}>
-        {[7, 30].map((periodoOpcao) => (
-          <button
-            key={periodoOpcao}
-            onClick={() => setPeriodo(periodoOpcao)}
-            className="flex-1 rounded-xl py-2 text-[13px] font-medium transition-all"
-            style={{
-              background: periodo === periodoOpcao ? tema.gradient : "transparent",
-              color: periodo === periodoOpcao ? "#FFFFFF" : p.textoTerciario,
-            }}
-          >
-            {periodoOpcao === 7 ? "Últimos 7 dias" : "Últimos 30 dias"}
-          </button>
-        ))}
-      </div>
-
-      {/* KPIs gerais */}
-      <div className="grid grid-cols-3 gap-2">
-        {[
-          { label: "Taxa geral", valor: `${taxaGeral}%`, cor: tema.accent },
-          { label: "Dias com dados", valor: diasComDados, cor: p.sucesso },
-          { label: "Usuários", valor: usuarios.length, cor: TEMAS.eletrica.accent },
-        ].map(({ label, valor, cor }) => (
-          <div key={label} style={{ ...cardStyle, padding: "14px", textAlign: "center" }}>
-            <p className="text-[22px] font-bold" style={{ color: cor }}>{valor}</p>
-            <p className="text-[10px] leading-tight mt-1" style={{ color: p.textoTerciario }}>{label}</p>
-          </div>
-        ))}
-      </div>
-
-      {/* Progresso hoje por usuário */}
-      <div style={cardStyle}>
-        <h3 className="mb-4 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
-          Hoje — {Object.keys(porUsuarioHoje).length > 0 ? `${Object.keys(porUsuarioHoje).length} usuário(s) ativos` : "nenhum registro ainda"}
-        </h3>
-        {Object.keys(porUsuarioHoje).length === 0 ? (
-          <p className="text-[13px]" style={{ color: p.textoTerciario }}>Nenhum dado registrado hoje ainda.</p>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {Object.entries(porUsuarioHoje).map(([nome, d]) => {
-              const pct = d.total ? Math.round((d.checked / d.total) * 100) : 0;
-              return (
-                <div key={nome}>
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div
-                        className="flex h-7 w-7 items-center justify-center rounded-xl text-[12px] font-bold"
-                        style={{ background: tema.accentSoft, color: tema.accent }}
-                      >
-                        {nome[0]}
-                      </div>
-                      <span className="text-[13px] font-medium" style={{ color: p.texto }}>{nome}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {[...d.rotinas].map((r) => (
-                        <span key={r} className="rounded-full px-2 py-0.5 text-[10px] font-medium" style={{ background: `${corRotina(r)}20`, color: corRotina(r) }}>
-                          {labelRotina(r)}
-                        </span>
-                      ))}
-                      <span className="text-[12px] font-semibold" style={{ color: pct === 100 ? p.sucesso : p.textoSecundario }}>{pct}%</span>
-                    </div>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ background: p.superficieAlt }}>
-                    <div className="h-full rounded-full transition-all" style={{ width: `${pct}%`, background: pct === 100 ? p.sucesso : tema.accent }} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Gráfico de barras — progresso diário */}
-      <div style={cardStyle}>
-        <h3 className="mb-4 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
-          Progresso diário
-        </h3>
-        {diasOrdenados.length === 0 ? (
-          <p className="text-[13px]" style={{ color: p.textoTerciario }}>Sem dados no período.</p>
-        ) : (
-          <div className="flex items-end gap-1.5" style={{ height: "80px" }}>
-            {diasOrdenados.map((dia) => {
-              const { checked, total } = porDia[dia];
-              const pct = total ? checked / total : 0;
-              const alturaMin = 4;
-              const altura = alturaMin + pct * (80 - alturaMin);
-              const dd = dia.slice(8);
-              return (
-                <div key={dia} className="flex flex-1 flex-col items-center gap-1">
-                  <div
-                    className="w-full rounded-t-md transition-all"
-                    style={{ height: `${altura}px`, background: pct > 0.8 ? p.sucesso : pct > 0.5 ? tema.accent : p.superficieAlt }}
-                  />
-                  <span className="text-[9px]" style={{ color: p.textoTerciario }}>{dd}</span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Queimadores — temperatura média */}
-      <div style={cardStyle}>
-        <h3 className="mb-4 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
-          Queimadores — temp. média (°C)
-        </h3>
-        <div className="flex gap-3">
-          {queimadoresTemp.map(({ nome, media }) => (
-            <div
-              key={nome}
-              className="flex flex-1 flex-col items-center gap-1 rounded-2xl py-4"
-              style={{ background: p.superficieAlt }}
-            >
-              <span className="text-[20px] font-bold" style={{ color: media ? p.alerta : p.textoTerciario }}>
-                {media !== null ? `${media}°` : "—"}
-              </span>
-              <span className="text-[11px]" style={{ color: p.textoTerciario }}>{nome}</span>
-            </div>
-          ))}
+    <div className="pb-24">
+      <div className="mb-4 flex items-center justify-between">
+        <div className="text-[12px]" style={{ color: p.textoSecundario }}>
+          {atualizadoEm ? `Atualizado às ${String(atualizadoEm.getHours()).padStart(2, "0")}:${String(atualizadoEm.getMinutes()).padStart(2, "0")}` : "Carregando…"}
         </div>
+        <button onClick={carregar} disabled={carregando} className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-[12px] font-semibold" style={{ background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}`, opacity: carregando ? 0.6 : 1 }}>
+          <RefreshCw size={14} /> Atualizar
+        </button>
       </div>
 
-      {/* Bombas de vácuo — status atual */}
-      <div style={cardStyle}>
-        <h3 className="mb-4 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
-          Bombas de vácuo — status
-        </h3>
-        <div className="flex gap-2 flex-wrap">
-          {bombasStatus.map(({ nome, status }) => (
-            <div
-              key={nome}
-              className="flex flex-col items-center gap-1.5 rounded-2xl px-4 py-3"
-              style={{ background: p.superficieAlt, minWidth: "56px" }}
-            >
-              <div className="h-2.5 w-2.5 rounded-full" style={{ background: corStatus(status) }} />
-              <span className="text-[11px] font-semibold" style={{ color: p.texto }}>{nome}</span>
-              <span className="text-[9px] text-center leading-tight" style={{ color: p.textoTerciario }}>
-                {status || "—"}
-              </span>
+      <div className="mb-1 font-mono text-[11px] font-medium uppercase tracking-wider" style={{ color: p.textoTerciario }}>Equipe</div>
+      <p className="mb-3 text-[12px]" style={{ color: p.textoSecundario }}>Rotina concluída é a rotina enviada pelo WhatsApp.</p>
+      {erroEquipe && (
+        <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erroEquipe}</p>
+      )}
+      <div className="-mx-4 mb-6 flex snap-x gap-3 overflow-x-auto px-4 pb-2">
+        {cards.map((c) => {
+          const ini = (String(c.u.nome || "?").charAt(0) + String(c.u.sobrenome || "").charAt(0)).toUpperCase();
+          return (
+            <div key={c.u.id} className="relative w-[158px] shrink-0 snap-start rounded-2xl p-3" style={cartao}>
+              <div className="mb-3 flex items-center gap-2">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full text-[13px] font-bold" style={{ background: tema.accentSoft, color: tema.accent, border: `1px solid ${tema.accentBorder}` }}>
+                  {c.u.foto_url ? <img src={c.u.foto_url} alt="" className="h-full w-full object-cover" /> : ini}
+                </span>
+                <span className="min-w-0 truncate text-[13px] font-semibold">{c.u.nome}</span>
+              </div>
+              <div className="flex items-baseline justify-between text-[12px]"><span style={{ color: p.textoSecundario }}>Semana</span><span className="text-[18px] font-bold">{c.semana}</span></div>
+              <div className="flex items-baseline justify-between text-[12px]"><span style={{ color: p.textoSecundario }}>Mês</span><span className="text-[18px] font-bold">{c.mes}</span></div>
+              <div className="mt-2 text-[11px] font-semibold" style={{ color: c.hoje ? p.sucesso : p.alerta }}>
+                {c.hoje ? "Enviou hoje" : "Ainda não enviou hoje"}
+              </div>
+              {ehAdmin && (
+                <button onClick={() => onEditarUsuario(c.u)} className="absolute right-2 top-2 rounded-full p-1.5" style={{ color: p.textoTerciario }} aria-label="Editar usuário">
+                  <Cog size={14} />
+                </button>
+              )}
             </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Anomalias — visão agregada de todos os usuários */}
-      <div style={cardStyle}>
-        <h3 className="mb-1 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
-          ⚠ Anomalias — {periodo === 7 ? "últimos 7 dias" : "últimos 30 dias"}
-        </h3>
-        <p className="mb-4 text-[11.5px]" style={{ color: p.textoTerciario }}>
-          {(anomalias || []).length} ocorrência(s) confirmadas pela equipe
-        </p>
-
-        {rankingAreas.length > 0 && (
-          <div className="mb-4">
-            <p className="mb-2 text-[11px] font-medium uppercase tracking-wide" style={{ color: p.textoTerciario }}>
-              Por área
-            </p>
-            <div className="flex flex-col gap-1.5">
-              {rankingAreas.map(({ area, count }) => (
-                <div key={area} className="flex items-center gap-2">
-                  <span className="w-32 shrink-0 truncate text-[12px]" style={{ color: p.textoSecundario }}>{area}</span>
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full" style={{ background: p.superficieAlt }}>
-                    <div
-                      className="h-full rounded-full"
-                      style={{ width: `${(count / rankingAreas[0].count) * 100}%`, background: p.alerta }}
-                    />
-                  </div>
-                  <span className="w-5 shrink-0 text-right text-[12px] font-semibold" style={{ color: p.alerta }}>{count}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {anomaliasRecentes.length > 0 ? (
-          <div>
-            <p className="mb-2 text-[11px] font-medium uppercase tracking-wide" style={{ color: p.textoTerciario }}>
-              Mais recentes
-            </p>
-            <div className="flex flex-col gap-2">
-              {anomaliasRecentes.map((a) => (
-                <div key={a.id} className="rounded-xl p-2.5" style={{ background: p.alertaSoft, border: `1px solid ${p.alerta}30` }}>
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="text-[11.5px] font-medium" style={{ color: p.alerta }}>{a.area_nome}</span>
-                    <span className="text-[10px]" style={{ color: p.textoTerciario }}>
-                      {a.usuario_nome} · {formatarDataCurta(new Date(a.data + "T00:00:00"))}
-                    </span>
-                  </div>
-                  {a.observacao && (
-                    <p className="text-[12px] leading-snug" style={{ color: p.textoSecundario }}>{a.observacao}</p>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <p className="text-[13px]" style={{ color: p.textoTerciario }}>Nenhuma anomalia registrada no período.</p>
+          );
+        })}
+        {!carregando && cards.length === 0 && !erroEquipe && (
+          <p className="text-[13px]" style={{ color: p.textoSecundario }}>Nenhum usuário encontrado.</p>
         )}
       </div>
 
-      {/* Ranking de usuários */}
-      <div style={cardStyle}>
-        <h3 className="mb-4 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
-          🏆 Ranking — {periodo === 7 ? "últimos 7 dias" : "últimos 30 dias"}
-        </h3>
-        {ranking.length === 0 ? (
-          <p className="text-[13px]" style={{ color: p.textoTerciario }}>Sem dados no período.</p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {ranking.map((r, idx) => {
-              const foto = usuarioFoto(r.usuario_id);
-              const med = medalha(idx);
-              return (
-                <div
-                  key={r.nome}
-                  className="flex items-center gap-3 rounded-2xl px-3 py-2.5"
-                  style={{ background: idx === 0 ? tema.accentSoft : p.superficieAlt, border: idx === 0 ? `1px solid ${tema.accentBorder}` : "1px solid transparent" }}
-                >
-                  <div className="flex h-6 w-6 shrink-0 items-center justify-center text-[13px] font-bold" style={{ color: p.textoTerciario }}>
-                    {med || `${idx + 1}º`}
-                  </div>
-                  <div
-                    className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl text-[13px] font-bold"
-                    style={{ background: tema.accentSoft, color: tema.accent }}
-                  >
-                    {foto ? <img src={foto} alt="" className="h-full w-full object-cover" /> : r.nome[0].toUpperCase()}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-medium" style={{ color: p.texto }}>{r.nome}</p>
-                    <p className="text-[11px]" style={{ color: p.textoTerciario }}>{r.dias} dia(s) ativos</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[15px] font-bold" style={{ color: tema.accent }}>{r.checked}</p>
-                    <p className="text-[10px]" style={{ color: p.textoTerciario }}>itens ({r.pct}%)</p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* Lista de usuários cadastrados */}
-      <div style={cardStyle}>
-        <h3 className="mb-4 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
-          Usuários cadastrados ({usuarios.length})
-        </h3>
-        <div className="flex flex-col gap-2">
-          {usuarios.map((u) => {
-            const meusReg = registros.filter((r) => r.usuario_id === u.id);
-            const diasComRegistro = new Set(meusReg.map((r) => r.data));
-            const diasU = diasComRegistro.size;
-            const hoje = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}-${String(today.getDate()).padStart(2,"0")}`;
-            const ativoHoje = diasComRegistro.has(hoje);
-
-            // Última atividade real (atualizado_em mais recente entre os registros do usuário)
-            const ultimaAtividade = meusReg.reduce((max, r) => {
-              const t = r.atualizado_em ? new Date(r.atualizado_em).getTime() : 0;
-              return t > max ? t : max;
-            }, 0);
-            const textoUltimaAtividade = ultimaAtividade
-              ? new Date(ultimaAtividade).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
-              : "sem registros";
-
-            return (
-              <div key={u.id} className="flex items-center gap-3 rounded-2xl px-3 py-2.5" style={{ background: p.superficieAlt }}>
-                <div className="relative shrink-0">
-                  <div
-                    className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl text-[13px] font-bold"
-                    style={{ background: tema.accentSoft, color: tema.accent }}
-                  >
-                    {u.foto_url
-                      ? <img src={u.foto_url} alt="" className="h-full w-full object-cover" />
-                      : u.nome[0].toUpperCase()
-                    }
-                  </div>
-                  {ativoHoje && (
-                    <span
-                      className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2"
-                      style={{ background: p.sucesso, borderColor: p.superficie }}
-                      title="Ativo hoje"
-                    />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-[13px] font-medium truncate" style={{ color: p.texto }}>
-                    {u.nome} {u.sobrenome}
-                    {u.role === "admin" && (
-                      <span className="ml-1.5 rounded-full px-1.5 py-0.5 text-[9px] font-semibold" style={{ background: tema.accentSoft, color: tema.accent }}>
-                        ADMIN
-                      </span>
-                    )}
-                  </p>
-                  <p className="text-[11px]" style={{ color: p.textoTerciario }}>
-                    {diasU} dia(s) ativos · última vez: {textoUltimaAtividade}
-                  </p>
-                </div>
-                {ehAdmin && (
-                  <button
-                    onClick={() => onEditarUsuario(u)}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl"
-                    style={{ background: p.superficie, color: p.textoSecundario }}
-                  >
-                    <Settings2 size={14} />
-                  </button>
+      <div className="mb-1 font-mono text-[11px] font-medium uppercase tracking-wider" style={{ color: p.textoTerciario }}>Agora na planta</div>
+      <p className="mb-3 text-[12px]" style={{ color: p.textoSecundario }}>
+        Situação informada na última rotina concluída de cada equipamento. Não é leitura de sensor.
+      </p>
+      {erroStatus && (
+        <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erroStatus}</p>
+      )}
+      <div className="flex flex-col gap-3">
+        {desc.grupos.map((g, gi) => {
+          const itens = g.itens.map((it) => ({ it: it, reg: statusMapa[it.id] }));
+          const recentes = itens.filter((x) => x.reg).sort((a, b) => String(b.reg.quando).localeCompare(String(a.reg.quando)));
+          const ultimo = recentes.length > 0 ? recentes[0].reg : null;
+          const destaque = gi === 0;
+          const tam = destaque ? 26 : 20;
+          return (
+            <div key={g.titulo} className="rounded-2xl p-4" style={cartao}>
+              <div className="mb-3 flex items-baseline justify-between gap-2">
+                <span className={destaque ? "text-[15px] font-semibold" : "text-[14px] font-semibold"}>{g.titulo}</span>
+                {ultimo && (
+                  <span className="text-right text-[11px]" style={{ color: p.textoSecundario }}>
+                    Último registro: {ultimo.quem}, {quandoCurto(ultimo.quando)}
+                  </span>
                 )}
               </div>
-            );
-          })}
-          {usuarios.length === 0 && (
-            <p className="text-[13px]" style={{ color: p.textoTerciario }}>Nenhum usuário cadastrado ainda.</p>
-          )}
-        </div>
+              <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.min(g.itens.length, 5)}, minmax(0, 1fr))` }}>
+                {itens.map((x) => {
+                  const chave = x.reg ? chaveStatus(x.reg.valor) : "sem";
+                  const velho = x.reg ? Date.now() - new Date(x.reg.quando).getTime() > 86400000 : false;
+                  return (
+                    <div key={x.it.id} className="flex flex-col items-center text-center">
+                      <Semaforo cor={COR_STATUS[chave]} tamanho={tam} apagado={chave === "sem" || velho} />
+                      <span className="mt-1 text-[12px] font-semibold">{rotuloCurtoEquip(x.it.label, g.titulo)}</span>
+                      <span className="text-[10px]" style={{ color: chave === "sem" ? p.textoTerciario : COR_STATUS[chave] }}>{ROTULO_STATUS[chave]}</span>
+                      {x.reg && (
+                        <span className="text-[10px]" style={{ color: velho ? p.alerta : p.textoTerciario }}>
+                          {velho ? `desatualizado · ${idadeCurta(x.reg.quando)}` : `há ${idadeCurta(x.reg.quando)}`}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+        {!carregando && desc.grupos.length === 0 && (
+          <p className="text-[13px]" style={{ color: p.textoSecundario }}>Nenhum equipamento com status configurado.</p>
+        )}
       </div>
     </div>
   );
@@ -3814,7 +3654,7 @@ function ReportModal({ open, onClose, reportText, onSendWhatsapp, telefone, setT
 // MODAL: RESUMO COM IA
 // ----------------------------------------------------------------------------
 
-function ResumoIaModal({ open, onClose, carregando, erro, texto, onTentarNovamente, telefone, setTelefone, avisoTruncado, p }) {
+function ResumoIaModal({ open, onClose, carregando, erro, texto, onTentarNovamente, telefone, setTelefone, avisoTruncado, onEnviado, p }) {
   if (!open) return null;
 
   // Enquanto carrega ou se deu erro, mostra um estado próprio (sem o corpo de texto do ReportModal)
@@ -3880,6 +3720,7 @@ function ResumoIaModal({ open, onClose, carregando, erro, texto, onTentarNovamen
       ? `https://wa.me/55${telefone.replace(/\D/g, "")}?text=${encoded}`
       : `https://wa.me/?text=${encoded}`;
     window.open(url, "_blank");
+    if (onEnviado) onEnviado();
   };
 
   return (
@@ -3936,6 +3777,9 @@ function MaintenanceApp() {
 
   // ── Navegação ─────────────────────────────────────────────────────────────
   const [pagina, setPagina] = useState("checklist"); // checklist | perfil | dashboard | admin
+  useEffect(() => {
+    if (usuario) enviarPendentesCompartilhamento();
+  }, [usuario]);
   useEffect(() => {
     sincronizarConfigRotinas().catch((e) => {
       console.warn("Configuração das rotinas: mantida a versão já guardada neste aparelho.", e);
@@ -4678,12 +4522,24 @@ ${reportText}`;
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
+  function registrarCompartilhamento(canal) {
+    if (!usuario || !usuario.id) return;
+    registrarCompartilhamentoRemoto({
+      usuario_id: usuario.id,
+      usuario_nome: `${usuario.nome} ${usuario.sobrenome}`,
+      tipo_rotina: tipoRotina,
+      data: dataISODe(today),
+      canal: canal,
+    });
+  }
+
   async function compartilharPdf() {
     if (!pdfResultado) return;
     const arquivo = new File([pdfResultado.blob], pdfResultado.nome, { type: "application/pdf" });
     try {
       if (navigator.canShare && navigator.canShare({ files: [arquivo] })) {
         await navigator.share({ files: [arquivo], title: pdfResultado.nome });
+        registrarCompartilhamento("pdf");
         return;
       }
       baixarPdf();
@@ -4700,6 +4556,7 @@ ${reportText}`;
       : `https://wa.me/`;
     const url = `${base}?text=${encoded}`;
     window.open(url, "_blank");
+    registrarCompartilhamento("whatsapp-texto");
   }
 
   if (!isReady) {
@@ -5163,6 +5020,7 @@ ${reportText}`;
 
       {/* Modal resumo com IA */}
       <ResumoIaModal
+        onEnviado={() => registrarCompartilhamento("whatsapp-ia")}
         open={resumoIaOpen}
         onClose={() => setResumoIaOpen(false)}
         carregando={resumoIaCarregando}
