@@ -2597,6 +2597,200 @@ function GraficoEquipamento({ grupo, grain, tick, hoje, chips, desligados, media
   );
 }
 
+// ── Relatório de entregas da equipe (PDF, só admin) ──
+async function buscarTudo(path) {
+  const out = [];
+  for (let off = 0; off < 50000; off += 1000) {
+    const rows = await supaFetch(`${path}&limit=1000&offset=${off}`);
+    const lista = rows || [];
+    lista.forEach((r) => out.push(r));
+    if (lista.length < 1000) break;
+  }
+  return out;
+}
+const ROTULO_ROTINA_CURTO = { mecanica: "Mec", eletrica: "Elé", startup: "Start" };
+function abrevGrupo(t) {
+  const x = semAcento(t);
+  if (/queimador/.test(x)) return "Queim.";
+  if (/vaporeira/.test(x)) return "Vap.";
+  if (/bomba/.test(x)) return "Bomba";
+  if (/compressor/.test(x)) return "Comp.";
+  if (/secador/.test(x)) return "Secador";
+  if (/manometro/.test(x)) return "Manôm.";
+  if (/skid/.test(x)) return "TDI";
+  return String(t).slice(0, 8);
+}
+function celNum(v) {
+  if (v === undefined || v === null || String(v).trim() === "") return "-";
+  const n = Number(String(v).replace(",", "."));
+  return isNaN(n) ? String(v) : fmtNum(n);
+}
+function celStatus(v) {
+  const k = chaveStatus(v);
+  return k === "operando" ? "Oper." : k === "parada" ? "Parada" : k === "manutencao" ? "Manut." : "-";
+}
+function colunasLeituras(numericos) {
+  const cols = [];
+  numericos.forEach((g) => {
+    g.membros.forEach((m) => {
+      const ref = m.campos.find((c) => /set ?point/i.test(c.label)) || null;
+      const princ = m.campos.filter((c) => c !== ref);
+      princ.forEach((c) => {
+        let base = g.membros.length > 1 ? `${abrevGrupo(g.titulo)} ${rotuloMembro(m.label)}` : abrevGrupo(g.titulo);
+        if (princ.length > 1) base += ` ${c.label}`;
+        const un = String(c.unidade || "").trim();
+        cols.push({
+          cab: `${base}\n${ref ? "T/S " : ""}${un}`.trim(),
+          get: (v) => (ref ? `${celNum(v[c.id])} / ${celNum(v[ref.id])}` : celNum(v[c.id])),
+        });
+      });
+    });
+  });
+  return cols;
+}
+function tabelaPdf(doc, y, cab, linhas, larg, fs) {
+  const M = 10, PH = 210, rh = 4.6, hc = 9;
+  const total = larg.reduce((a, b) => a + b, 0);
+  function cabeca(yy) {
+    doc.setFillColor(20, 23, 28);
+    doc.rect(M, yy, total, hc, "F");
+    doc.setTextColor(255, 255, 255);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(fs - 0.5);
+    let x = M;
+    cab.forEach((c, i) => {
+      String(c).split("\n").slice(0, 2).forEach((t, k) => doc.text(t.slice(0, Math.floor((larg[i] - 0.5) / 1.1)), x + larg[i] / 2, yy + 3.6 + k * 3.2, { align: "center" }));
+      x += larg[i];
+    });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(fs);
+    return yy + hc;
+  }
+  y = cabeca(y);
+  linhas.forEach((ln, li) => {
+    if (y + rh > PH - 12) { doc.addPage(); y = cabeca(12); }
+    if (li % 2 === 0) { doc.setFillColor(244, 244, 242); doc.rect(M, y, total, rh, "F"); }
+    doc.setTextColor(20, 23, 28);
+    let x = M;
+    ln.forEach((v, i) => {
+      doc.text(String(v).slice(0, Math.floor((larg[i] - 0.5) / 1.1)), x + larg[i] / 2, y + 3.3, { align: "center" });
+      x += larg[i];
+    });
+    y += rh;
+  });
+  return y + 3;
+}
+async function gerarRelatorioEquipe(de, ate, tecnicos, geradoPor) {
+  if (!window.jspdf || !window.jspdf.jsPDF) throw new Error("Biblioteca de PDF não carregou. Recarregue o app.");
+  if (tecnicos.length === 0) throw new Error("Selecione ao menos um técnico.");
+  const sel = {};
+  tecnicos.forEach((u) => { sel[u.id] = u; });
+  const [regs, comps, anoms] = await Promise.all([
+    buscarTudo(`/registros_diarios?data=gte.${de}&data=lte.${ate}&select=usuario_id,tipo_rotina,data,area_id,checked_items,valores&order=data.asc,usuario_id.asc,tipo_rotina.asc,area_id.asc`),
+    buscarTudo(`/rotinas_compartilhadas?data=gte.${de}&data=lte.${ate}&select=usuario_id,tipo_rotina,data&order=data.asc,usuario_id.asc,tipo_rotina.asc`),
+    buscarTudo(`/anomalias?data=gte.${de}&data=lte.${ate}&select=id,usuario_id,tipo_rotina,data&order=id.asc`),
+  ]);
+  const ent = {};
+  function entrada(uid, tipo, data) {
+    const k = `${uid}|${tipo}|${data}`;
+    if (!ent[k]) ent[k] = { uid: uid, tipo: tipo, data: data, areas: 0, marcados: 0, valores: {}, enviada: false, anom: 0 };
+    return ent[k];
+  }
+  regs.forEach((r) => {
+    if (!sel[r.usuario_id]) return;
+    const e = entrada(r.usuario_id, r.tipo_rotina, r.data);
+    e.areas += 1;
+    if (Array.isArray(r.checked_items)) e.marcados += r.checked_items.filter((x) => x === true).length;
+    Object.assign(e.valores, r.valores || {});
+  });
+  comps.forEach((r) => { if (sel[r.usuario_id]) entrada(r.usuario_id, r.tipo_rotina, r.data).enviada = true; });
+  anoms.forEach((r) => { if (sel[r.usuario_id]) entrada(r.usuario_id, r.tipo_rotina, r.data).anom += 1; });
+  const lista = Object.keys(ent).map((k) => ent[k]).sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : a.tipo < b.tipo ? -1 : 1));
+
+  const numericos = descobrirNumericos();
+  const colsL = colunasLeituras(numericos);
+  const status = descobrirCamposStatus();
+  const colsS = [];
+  status.grupos.forEach((g) => g.itens.forEach((it) => {
+    colsS.push({ cab: `${abrevGrupo(g.titulo)} ${rotuloCurtoEquip(it.label, g.titulo)}`, get: (v) => celStatus(v[it.id]) });
+  }));
+
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const M = 10, W = 277;
+  function faixa(y, texto, sub) {
+    doc.setFillColor(217, 123, 41);
+    doc.rect(M, y, W, 7, "F");
+    doc.setTextColor(255, 255, 255);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    doc.text(texto, M + 2, y + 5);
+    if (sub) { doc.setFontSize(9); doc.text(sub, M + W - 2, y + 5, { align: "right" }); }
+    return y + 10;
+  }
+  function sub(y, texto) {
+    doc.setTextColor(20, 23, 28);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9);
+    doc.text(texto, M, y + 3);
+    return y + 5;
+  }
+  // capa e resumo
+  doc.setFillColor(20, 23, 28);
+  doc.rect(0, 0, 297, 24, "F");
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(16);
+  doc.text("Relatório de entregas da equipe", M, 11);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.text(`Período: ${isoParaBR(de)} a ${isoParaBR(ate)}   |   Gerado por ${geradoPor} em ${new Date().toLocaleDateString("pt-BR")}`, M, 18);
+  let y = 30;
+  y = sub(y, "Resumo por técnico (rotina enviada = entregue pelo WhatsApp)");
+  const resumo = [];
+  tecnicos.slice().sort((a, b) => String(a.nome).localeCompare(String(b.nome))).forEach((u) => {
+    const meus = lista.filter((e) => e.uid === u.id);
+    const env = meus.filter((e) => e.enviada);
+    const por = (t) => env.filter((e) => e.tipo === t).length;
+    resumo.push([`${u.nome} ${u.sobrenome || ""}`.trim(), meus.length, env.length, por("mecanica"), por("eletrica"), meus.reduce((a, e) => a + e.areas, 0), meus.reduce((a, e) => a + e.anom, 0)]);
+  });
+  resumo.push(["TOTAL", resumo.reduce((a, r) => a + r[1], 0), resumo.reduce((a, r) => a + r[2], 0), resumo.reduce((a, r) => a + r[3], 0), resumo.reduce((a, r) => a + r[4], 0), resumo.reduce((a, r) => a + r[5], 0), resumo.reduce((a, r) => a + r[6], 0)]);
+  y = tabelaPdf(doc, y, ["Técnico", "Rotinas registradas", "Enviadas", "Mecânica enviadas", "Elétrica enviadas", "Áreas concluídas", "Anomalias (qtd)"], resumo, [87, 30, 30, 30, 30, 35, 35], 8);
+
+  // uma seção por técnico
+  tecnicos.slice().sort((a, b) => String(a.nome).localeCompare(String(b.nome))).forEach((u) => {
+    const meus = lista.filter((e) => e.uid === u.id);
+    doc.addPage();
+    let yy = faixa(12, `${u.nome} ${u.sobrenome || ""}`.trim(), `${meus.length} rotina(s) registrada(s) · ${meus.filter((e) => e.enviada).length} enviada(s)`);
+    if (meus.length === 0) {
+      doc.setTextColor(90, 90, 90); doc.setFont("helvetica", "normal"); doc.setFontSize(10);
+      doc.text("Sem registros no período.", M, yy + 4);
+      return;
+    }
+    yy = sub(yy, "Resumo das entregas");
+    const linhasR = meus.map((e) => [isoParaBR(e.data), ROTULO_ROTINA_CURTO[e.tipo] || e.tipo, e.enviada ? "Sim" : "Não", `${e.areas}/${ROTINAS[e.tipo] ? ROTINAS[e.tipo].areas.length : "-"}`, `${e.marcados}/${ROTINAS[e.tipo] ? totalItensDe(ROTINAS[e.tipo].areas) : "-"}`, e.anom]);
+    yy = tabelaPdf(doc, yy, ["Data", "Rotina", "Enviada no WhatsApp", "Áreas concluídas", "Itens marcados", "Anomalias (qtd)"], linhasR, [30, 25, 50, 40, 40, 40], 8);
+    if (yy > 170) { doc.addPage(); yy = 12; }
+    yy = sub(yy, "Leituras numéricas");
+    const wD = 16, wR = 10;
+    const wC = (W - wD - wR) / Math.max(1, colsL.length);
+    yy = tabelaPdf(doc, yy, ["Data", "Rotina"].concat(colsL.map((c) => c.cab)), meus.map((e) => [e.data.slice(8) + "/" + e.data.slice(5, 7), ROTULO_ROTINA_CURTO[e.tipo] || e.tipo].concat(colsL.map((c) => c.get(e.valores)))), [wD, wR].concat(colsL.map(() => wC)), 6);
+    if (colsS.length > 0) {
+      if (yy > 170) { doc.addPage(); yy = 12; }
+      yy = sub(yy, "Status dos equipamentos");
+      const wC2 = (W - wD - wR) / colsS.length;
+      tabelaPdf(doc, yy, ["Data", "Rotina"].concat(colsS.map((c) => c.cab)), meus.map((e) => [e.data.slice(8) + "/" + e.data.slice(5, 7), ROTULO_ROTINA_CURTO[e.tipo] || e.tipo].concat(colsS.map((c) => c.get(e.valores)))), [wD, wR].concat(colsS.map(() => wC2)), 6.5);
+    }
+  });
+  const n = doc.getNumberOfPages();
+  for (let i = 1; i <= n; i++) {
+    doc.setPage(i);
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(140, 140, 140);
+    doc.text(`Página ${i}/${n}`, 148.5, 205, { align: "center" });
+  }
+  return doc.output("blob");
+}
+
 function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p }) {
   const ehAdmin = !!(usuario && usuario.role === "admin");
   const [usuarios, setUsuarios] = useState([]);
@@ -2612,6 +2806,20 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
   const [mediaOn, setMediaOn] = useState(true);
   const [abertos, setAbertos] = useState({});
   const [tick, setTick] = useState(0);
+  const [anoms, setAnoms] = useState([]);
+  const [erroAnom, setErroAnom] = useState(null);
+  const [anomAberto, setAnomAberto] = useState(false);
+  const [fArea, setFArea] = useState("todas");
+  const [fTec, setFTec] = useState("todos");
+  const [fDe, setFDe] = useState("");
+  const [fAte, setFAte] = useState("");
+  const [relAberto, setRelAberto] = useState(false);
+  const [relDe, setRelDe] = useState("");
+  const [relAte, setRelAte] = useState("");
+  const [relOff, setRelOff] = useState({});
+  const [relGerando, setRelGerando] = useState(false);
+  const [relErro, setRelErro] = useState(null);
+  const [relPdf, setRelPdf] = useState(null);
 
   const desc = useMemo(() => descobrirCamposStatus(), [refreshKey]);
   const numericos = useMemo(() => descobrirNumericos(), [refreshKey]);
@@ -2645,10 +2853,60 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
     } catch (e) {
       setErroStatus(e && e.message ? e.message : "Falha ao carregar os equipamentos.");
     }
+    try {
+      setAnoms((await supaFetch("/anomalias?select=id,usuario_id,usuario_nome,tipo_rotina,data,area_nome,observacao&order=data.desc,criado_em.desc&limit=500")) || []);
+      setErroAnom(null);
+    } catch (e) {
+      setErroAnom(e && e.message ? e.message : "Falha ao carregar as anomalias.");
+    }
     setAtualizadoEm(new Date());
     setCarregando(false);
   }
   useEffect(() => { carregar(); }, [refreshKey]);
+
+  function abrirRelatorio() {
+    setRelDe(mes.ini);
+    setRelAte(hojeISO);
+    const off = {};
+    cards.forEach((c) => { if (!c.ativo) off[c.u.id] = true; });
+    setRelOff(off);
+    setRelErro(null);
+    setRelPdf(null);
+    setRelAberto(true);
+  }
+  async function gerarRelatorio() {
+    setRelGerando(true);
+    setRelErro(null);
+    setRelPdf(null);
+    try {
+      if (!relDe || !relAte || relDe > relAte) throw new Error("Confira as datas do período.");
+      const escolhidos = usuarios.filter((u) => !relOff[u.id]);
+      const blob = await gerarRelatorioEquipe(relDe, relAte, escolhidos, `${usuario.nome} ${usuario.sobrenome}`);
+      setRelPdf({ blob: blob, nome: `Relatorio_equipe_${relDe}_a_${relAte}.pdf` });
+    } catch (e) {
+      setRelErro(e && e.message ? e.message : "Falha ao gerar o relatório.");
+    }
+    setRelGerando(false);
+  }
+  function baixarRel() {
+    if (!relPdf) return;
+    const url = URL.createObjectURL(relPdf.blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = relPdf.nome;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+  async function compartilharRel() {
+    if (!relPdf) return;
+    const arq = new File([relPdf.blob], relPdf.nome, { type: "application/pdf" });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [arq] })) { await navigator.share({ files: [arq], title: relPdf.nome }); return; }
+      baixarRel();
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      baixarRel();
+    }
+  }
 
   const SETE_DIAS = 7 * 86400000;
   const cards = usuarios.map((u) => {
@@ -2677,6 +2935,22 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
     .filter((u) => ultima[u.id] && new Date(ultima[u.id]).getTime() >= parseISO(janela.de).getTime())
     .sort((a, b) => String(a.nome).localeCompare(String(b.nome)));
 
+  const anomAreas = [];
+  anoms.forEach((a) => { if (a.area_nome && anomAreas.indexOf(a.area_nome) < 0) anomAreas.push(a.area_nome); });
+  anomAreas.sort((x, y) => String(x).localeCompare(String(y)));
+  const anomTecs = [];
+  anoms.forEach((a) => { if (a.usuario_nome && anomTecs.indexOf(a.usuario_nome) < 0) anomTecs.push(a.usuario_nome); });
+  anomTecs.sort((x, y) => String(x).localeCompare(String(y)));
+  const anomFiltradas = anoms.filter((a) => {
+    if (fArea !== "todas" && a.area_nome !== fArea) return false;
+    if (fTec !== "todos" && a.usuario_nome !== fTec) return false;
+    const d = String(a.data).slice(0, 10);
+    if (fDe && d < fDe) return false;
+    if (fAte && d > fAte) return false;
+    return true;
+  });
+  const campoSel = { background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}` };
+
   const cartao = { background: p.superficie, border: `1px solid ${p.borda}` };
   const rotuloSecao = "mb-1 font-mono text-[11px] font-medium uppercase tracking-wider";
   const destaques = numericos.filter((g) => /^(vaporeira|queimador)/i.test(semAcento(g.titulo)));
@@ -2692,9 +2966,16 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
         <div className="text-[12px]" style={{ color: p.textoSecundario }}>
           {atualizadoEm ? `Atualizado às ${String(atualizadoEm.getHours()).padStart(2, "0")}:${String(atualizadoEm.getMinutes()).padStart(2, "0")}` : "Carregando…"}
         </div>
-        <button onClick={carregar} disabled={carregando} className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-[12px] font-semibold" style={{ background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}`, opacity: carregando ? 0.6 : 1 }}>
-          <RefreshCw size={14} /> Atualizar
-        </button>
+        <div className="flex gap-2">
+          {ehAdmin && (
+            <button onClick={abrirRelatorio} className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-[12px] font-semibold" style={{ background: tema.gradient, color: "#FFFFFF" }}>
+              <FileText size={14} /> Relatório PDF
+            </button>
+          )}
+          <button onClick={carregar} disabled={carregando} className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-[12px] font-semibold" style={{ background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}`, opacity: carregando ? 0.6 : 1 }}>
+            <RefreshCw size={14} /> Atualizar
+          </button>
+        </div>
       </div>
 
       <div className={rotuloSecao} style={{ color: p.textoTerciario }}>Equipe</div>
@@ -2764,6 +3045,21 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
         {!carregando && desc.grupos.length === 0 && <p className="text-[13px]" style={{ color: p.textoSecundario }}>Nenhum equipamento com status configurado.</p>}
       </div>
 
+      <div className="mb-1 flex items-center justify-between">
+        <div className={rotuloSecao} style={{ color: p.textoTerciario }}>Anomalias</div>
+        {anoms.length > 0 && <button onClick={() => setAnomAberto(true)} className="text-[12px] font-semibold" style={{ color: tema.accent }}>Expandir</button>}
+      </div>
+      {erroAnom && <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{erroAnom}</p>}
+      <div className="mb-6 rounded-2xl px-4 py-1" style={cartao}>
+        {anoms.slice(0, 5).map((a, i) => (
+          <div key={a.id} className="py-3" style={{ borderTop: i === 0 ? "none" : `1px solid ${p.borda}` }}>
+            <div className="line-clamp-2 text-[13px] font-medium" style={{ overflowWrap: "anywhere" }}>{a.observacao || "(sem descrição)"}</div>
+            <div className="mt-0.5 text-[11px]" style={{ color: p.textoSecundario }}>{a.area_nome} · {isoParaBR(a.data)} · {a.usuario_nome}</div>
+          </div>
+        ))}
+        {!carregando && anoms.length === 0 && !erroAnom && <p className="py-3 text-[13px]" style={{ color: p.textoSecundario }}>Nenhuma anomalia registrada.</p>}
+      </div>
+
       {/* filtros fixos dos gráficos */}
       <div className="sticky top-0 z-20 -mx-4 mb-3 px-4 pb-2 pt-2" style={{ background: p.fundo }}>
         <div className="rounded-2xl p-2.5" style={cartao}>
@@ -2817,6 +3113,105 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
           </div>
         </div>
       ))}
+
+      {anomAberto && (
+        <div className="fixed inset-0 z-[70] flex flex-col" style={{ background: p.fundo, color: p.texto }}>
+          <div className="shrink-0 px-4 pb-3 pt-4" style={{ background: p.superficie, borderBottom: `1px solid ${p.borda}` }}>
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[15px] font-semibold">Anomalias ({anomFiltradas.length})</span>
+              <button onClick={() => setAnomAberto(false)} className="rounded-full p-1.5" style={{ background: p.superficieAlt }} aria-label="Fechar"><X size={18} /></button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <select value={fArea} onChange={(e) => setFArea(e.target.value)} className="rounded-xl px-2 py-2 text-[13px] outline-none" style={campoSel}>
+                <option value="todas">Todas as áreas</option>
+                {anomAreas.map((a) => <option key={a} value={a}>{a}</option>)}
+              </select>
+              <select value={fTec} onChange={(e) => setFTec(e.target.value)} className="rounded-xl px-2 py-2 text-[13px] outline-none" style={campoSel}>
+                <option value="todos">Todos os técnicos</option>
+                {anomTecs.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+              <input type="date" value={fDe} onChange={(e) => setFDe(e.target.value)} className="rounded-xl px-2 py-2 text-[13px] outline-none" style={campoSel} aria-label="Data inicial" />
+              <input type="date" value={fAte} onChange={(e) => setFAte(e.target.value)} className="rounded-xl px-2 py-2 text-[13px] outline-none" style={campoSel} aria-label="Data final" />
+            </div>
+            {(fArea !== "todas" || fTec !== "todos" || fDe || fAte) && (
+              <button onClick={() => { setFArea("todas"); setFTec("todos"); setFDe(""); setFAte(""); }} className="mt-2 text-[12px] font-semibold" style={{ color: tema.accent }}>Limpar filtros</button>
+            )}
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
+            <table className="w-full text-left text-[12px]" style={{ borderCollapse: "collapse" }}>
+              <thead>
+                <tr style={{ color: p.textoSecundario }}>
+                  <th className="px-2 py-2 font-semibold">Anomalia</th>
+                  <th className="px-2 py-2 font-semibold">Área</th>
+                  <th className="px-2 py-2 font-semibold">Dia</th>
+                  <th className="px-2 py-2 font-semibold">Técnico</th>
+                </tr>
+              </thead>
+              <tbody>
+                {anomFiltradas.map((a) => (
+                  <tr key={a.id} style={{ borderTop: `1px solid ${p.borda}`, verticalAlign: "top" }}>
+                    <td className="px-2 py-2" style={{ overflowWrap: "anywhere", minWidth: 150 }}>{a.observacao || "(sem descrição)"}</td>
+                    <td className="px-2 py-2">{a.area_nome}</td>
+                    <td className="whitespace-nowrap px-2 py-2">{isoParaBR(a.data)}</td>
+                    <td className="px-2 py-2">{a.usuario_nome}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {anomFiltradas.length === 0 && <p className="py-6 text-center text-[13px]" style={{ color: p.textoSecundario }}>Nenhuma anomalia com esses filtros.</p>}
+            {anoms.length >= 500 && <p className="py-3 text-center text-[11px]" style={{ color: p.textoTerciario }}>Mostrando as 500 mais recentes.</p>}
+          </div>
+        </div>
+      )}
+
+      {relAberto && (
+        <div className="fixed inset-0 z-[80] flex items-end justify-center sm:items-center" style={{ background: "rgba(0,0,0,0.55)" }}>
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}>
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-[16px] font-semibold">Relatório da equipe (PDF)</h3>
+              {!relGerando && <button onClick={() => setRelAberto(false)} style={{ color: p.textoSecundario }}><X size={20} /></button>}
+            </div>
+            {!relPdf && (
+              <>
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {[["Esta semana", semIni, hojeISO], ["Este mês", mes.ini, hojeISO], ["Mês passado", limitesMesISO(new Date(today.getFullYear(), today.getMonth() - 1, 1, 12)).ini, limitesMesISO(new Date(today.getFullYear(), today.getMonth() - 1, 1, 12)).fim]].map((q) => (
+                    <button key={q[0]} onClick={() => { setRelDe(q[1]); setRelAte(q[2]); }} className="rounded-lg px-2.5 py-1.5 text-[12px] font-semibold" style={campoSel}>{q[0]}</button>
+                  ))}
+                </div>
+                <div className="mb-3 flex items-center gap-2">
+                  <input type="date" value={relDe} onChange={(e) => setRelDe(e.target.value)} className="min-w-0 flex-1 rounded-xl px-2 py-2 text-[13px] outline-none" style={campoSel} />
+                  <span className="text-[12px]" style={{ color: p.textoSecundario }}>até</span>
+                  <input type="date" value={relAte} onChange={(e) => setRelAte(e.target.value)} className="min-w-0 flex-1 rounded-xl px-2 py-2 text-[13px] outline-none" style={campoSel} />
+                </div>
+                <div className="mb-1 text-[12px] font-semibold" style={{ color: p.textoSecundario }}>Técnicos</div>
+                <div className="mb-3 flex flex-wrap gap-1.5">
+                  {usuarios.map((u) => {
+                    const lig = !relOff[u.id];
+                    return (
+                      <button key={u.id} onClick={() => setRelOff((o) => ({ ...o, [u.id]: !o[u.id] }))} className="rounded-full px-2.5 py-1 text-[12px] font-semibold" style={lig ? { background: tema.accent, color: "#FFFFFF" } : { ...campoSel, color: p.textoTerciario }}>{u.nome}</button>
+                    );
+                  })}
+                </div>
+                <p className="mb-3 text-[11px]" style={{ color: p.textoTerciario }}>O relatório traz, por técnico, o resumo das entregas, as leituras numéricas e o status dos equipamentos. Anomalias aparecem só em quantidade.</p>
+                {relErro && <p className="mb-3 text-[13px]" style={{ color: "#DC2626" }}>{relErro}</p>}
+                <button onClick={gerarRelatorio} disabled={relGerando} className="w-full rounded-2xl py-3.5 text-[14px] font-semibold" style={{ background: tema.gradient, color: "#FFFFFF", opacity: relGerando ? 0.7 : 1 }}>
+                  {relGerando ? "Gerando relatório…" : "Gerar relatório"}
+                </button>
+              </>
+            )}
+            {relPdf && (
+              <>
+                <p className="mb-1 text-[13px] font-medium">{relPdf.nome}</p>
+                <p className="mb-4 text-[12px]" style={{ color: p.textoSecundario }}>Tamanho: {(relPdf.blob.size / (1024 * 1024)).toFixed(2)} MB</p>
+                <div className="flex gap-2">
+                  <button onClick={compartilharRel} className="flex flex-1 items-center justify-center gap-2 rounded-2xl py-3 text-[14px] font-semibold" style={{ background: tema.gradient, color: "#FFFFFF" }}><Send size={16} /> Compartilhar</button>
+                  <button onClick={baixarRel} className="flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-[14px] font-medium" style={campoSel}><Download size={16} /> Baixar</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
