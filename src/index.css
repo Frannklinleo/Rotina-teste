@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* v15 — tokens + acessibilidade (Correção 4) */
+:root {
+  --color-focus: #2563eb;
+  --touch-min: 44px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background: #0e1116;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Foco visível em tudo que é interativo (antes: sem estilo de foco). */
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* Alvo mínimo de toque: 44x44px (antes: ~24px). */
+.btn-touch {
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+/* Não bloquear zoom: o viewport em index.html já não usa maximum-scale=1. */
