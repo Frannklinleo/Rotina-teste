@@ -41,7 +41,7 @@ export default function OnlineIndicator({ p }) {
       role="status"
       aria-live="polite"
       className="mb-3 flex items-center gap-2 rounded-xl px-3 py-2"
-      style={{ background: p.superficie, border: `1px solid ${p.borda}` }}
+      style={{ background: p.superficie, border: `1px solid ${p.borda}`, backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro }}
     >
       <span
         aria-hidden="true"

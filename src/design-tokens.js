@@ -6,7 +6,23 @@
 // TOKENS.colors nas ocorrências citadas como string ("#...") e PALETA abaixo.
 // Restam ocorrências em templates de impressão/PDF (texto de documento, não
 // UI) — ver README-v16.md, TODO.
+//
+// v16-glass — vidro fosco (glassmorphism) sobre o modelo do usuário: as
+// superfícies viraram translúcidas (superficie / superficieAlt) e ganham
+// desfoque via `vidro` / `vidroForte` (backdrop-filter). O fundo virou um
+// gradiente suave (fundoGradiente) para o vidro ter o que desfocar, e o
+// `fundo` sólido continua existindo para bordas e telas de espera.
+// Regra de legibilidade: texto sempre em cor sólida sobre o vidro; o
+// desfoque nunca é aplicado a texto, só a cartões, painéis e barras.
 // ---------------------------------------------------------------------------
+
+// GLASS — valores de vidro. Cartão comum: vidro (18px). Modal, barra
+// inferior e cabeçalho fixo: vidroForte (24px). O saturate compensa o
+// "apagamento" que o blur causa nas cores.
+export const GLASS = {
+  blurCard: 'blur(18px) saturate(1.4)',
+  blurStrong: 'blur(24px) saturate(1.6)',
+};
 export const TOKENS = {
   colors: {
     ink900: '#0E1116',
@@ -19,7 +35,9 @@ export const TOKENS = {
     text: '#171717',
     // v15: texto terciário com contraste elevado (antes: 40% de opacidade,
     // abaixo do mínimo legível). Claro 0,62 / escuro 0,65.
-    textSecondary: 'rgba(23,23,23,0.62)',
+    // v16-glass: 0,66 no claro — o texto secundário precisa de um pouco mais
+    // de corpo por cima do vidro fosco.
+    textSecondary: 'rgba(23,23,23,0.66)',
     textTertiary: 'rgba(23,23,23,0.62)',
     textTertiaryDark: 'rgba(255,255,255,0.65)',
     textSecondaryDark: 'rgba(255,255,255,0.72)',
@@ -62,8 +80,20 @@ export const PALETA = {
   claro: {
     fundo: TOKENS.colors.paper,
     fundoAlt: TOKENS.colors.paperAlt,
-    superficie: TOKENS.colors.surface,
-    superficieAlt: TOKENS.colors.surfaceAlt,
+    // v16-glass: gradiente suave do fundo (o vidro desfoca sobre ele).
+    // Mantido bem discreto para o texto continuar legível sob luz forte.
+    fundoGradiente: 'linear-gradient(180deg, #F3F5F2 0%, #F7F7F5 34%, #EFF1EF 68%, #F1EEE8 100%)',
+    // v16-glass: fundo translúcido para cabeçalhos fixos (com vidroForte).
+    fundoTranslucido: 'rgba(247,247,245,0.78)',
+    // v16-glass: cartões translúcidos — o desfoque vem de `vidro`.
+    superficie: 'rgba(255,255,255,0.72)',
+    superficieAlt: 'rgba(255,255,255,0.55)',
+    // v16-glass: desfoque do vidro (usar como backdropFilter).
+    vidro: GLASS.blurCard,
+    vidroForte: GLASS.blurStrong,
+    sombraSuave: '0 2px 8px rgba(23,23,23,0.06)',
+    sombraFlutuante: '0 16px 48px rgba(23,23,23,0.18)',
+    sombraBarra: '0 -8px 40px rgba(23,23,23,0.16)',
     borda: 'rgba(23,23,23,0.10)',
     bordaForte: 'rgba(23,23,23,0.16)',
     texto: TOKENS.colors.text,
@@ -79,8 +109,19 @@ export const PALETA = {
   escuro: {
     fundo: TOKENS.colors.ink900,
     fundoAlt: TOKENS.colors.ink700,
-    superficie: 'rgba(28,33,40,0.9)',
-    superficieAlt: 'rgba(255,255,255,0.04)',
+    // v16-glass: gradiente suave do fundo (o vidro desfoca sobre ele).
+    fundoGradiente: 'linear-gradient(180deg, #12161D 0%, #0E1116 40%, #10151B 75%, #121A16 100%)',
+    // v16-glass: fundo translúcido para cabeçalhos fixos (com vidroForte).
+    fundoTranslucido: 'rgba(14,17,22,0.78)',
+    // v16-glass: cartões translúcidos — o desfoque vem de `vidro`.
+    superficie: 'rgba(30,35,43,0.72)',
+    superficieAlt: 'rgba(255,255,255,0.06)',
+    // v16-glass: desfoque do vidro (usar como backdropFilter).
+    vidro: GLASS.blurCard,
+    vidroForte: GLASS.blurStrong,
+    sombraSuave: 'none',
+    sombraFlutuante: '0 16px 48px rgba(0,0,0,0.5)',
+    sombraBarra: '0 -8px 40px rgba(0,0,0,0.45)',
     borda: 'rgba(255,255,255,0.07)',
     bordaForte: 'rgba(255,255,255,0.12)',
     texto: TOKENS.colors.surface,

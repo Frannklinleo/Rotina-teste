@@ -28,10 +28,13 @@ export default function AnomalyBoard({ p, tema, anomalias = [], usuarios = [], o
     return norm;
   }, [anomalias, filtro]);
 
+  // v16-glass — cartão de vidro fosco (o fundo translúcido vem de PALETA).
   const card = {
     background: p.superficie,
     border: `1px solid ${p.borda}`,
     borderRadius: TOKENS.radius.lg,
+    backdropFilter: p.vidro,
+    WebkitBackdropFilter: p.vidro,
   };
 
   const filtros = [

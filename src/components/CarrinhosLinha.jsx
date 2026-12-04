@@ -92,6 +92,9 @@ export default function CarrinhosLinha({ carrinhos, onChange, onConfirmarAnomali
       style={{
         background: estado.concluido ? p.sucessoSoft : p.superficieAlt,
         border: `1px solid ${estado.concluido ? p.sucesso + '40' : p.borda}`,
+        // v16-glass — painel de vidro fosco (o fundo translúcido vem de PALETA).
+        backdropFilter: p.vidro,
+        WebkitBackdropFilter: p.vidro,
       }}
     >
       {/* Cabeçalho do campo */}

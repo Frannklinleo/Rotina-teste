@@ -36,6 +36,19 @@ body,
   min-width: var(--touch-min);
 }
 
+/* v16-glass — vidro fosco. As superfícies translúcidas vêm de PALETA
+   (superficie / superficieAlt); estas classes só aplicam o desfoque, para
+   os casos em que o estilo é classe e não inline. O -webkit- é para iOS. */
+.glass {
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+}
+
+.glass-strong {
+  backdrop-filter: blur(24px) saturate(1.6);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+}
+
 button,
 input,
 select,

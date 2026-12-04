@@ -1556,9 +1556,9 @@ function PaginaAtividades({ usuario, p, tema }) {
           ))}
         </div>
         <div className="flex items-center gap-2">
-          <input type="date" value={filtroDe} onChange={(e) => setFiltroDe(e.target.value)} className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-[12px] outline-none" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }} />
+          <input type="date" value={filtroDe} onChange={(e) => setFiltroDe(e.target.value)} className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-[12px] outline-none" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }} />
           <span className="text-[11px]" style={{ color: p.textoTerciario }}>até</span>
-          <input type="date" value={filtroAte} onChange={(e) => setFiltroAte(e.target.value)} className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-[12px] outline-none" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }} />
+          <input type="date" value={filtroAte} onChange={(e) => setFiltroAte(e.target.value)} className="min-w-0 flex-1 rounded-lg px-2 py-1.5 text-[12px] outline-none" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }} />
           {filtrando && (
             <button onClick={() => { setFiltroCat("todas"); setFiltroDe(""); setFiltroAte(""); }} className="shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold" style={{ color: tema.accent }}>
               Limpar
@@ -1617,7 +1617,7 @@ function PaginaAtividades({ usuario, p, tema }) {
 
       {relAberto && (
         <div className="fixed inset-0 z-[80] flex items-end justify-center sm:items-center" style={{ background: "rgba(0,0,0,0.55)" }}>
-          <div className="w-full max-w-md rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}>
+          <div className="w-full max-w-md rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}>
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-[16px] font-semibold">Relatório de atividades</h3>
               {!relGerando && (
@@ -1694,7 +1694,7 @@ function PaginaAtividades({ usuario, p, tema }) {
 
       {shareAberto && (
         <div className="fixed inset-0 z-[80] flex items-end justify-center sm:items-center" style={{ background: "rgba(0,0,0,0.55)" }}>
-          <div className="w-full max-w-md rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}>
+          <div className="w-full max-w-md rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}>
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-[16px] font-semibold">Compartilhar {selecionados.length} atividade(s)</h3>
               {!shareGerando && (
@@ -1736,7 +1736,7 @@ function PaginaAtividades({ usuario, p, tema }) {
       {/* Modal: nova atividade */}
       {novoAberto && (
         <div className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center" style={{ background: "rgba(0,0,0,0.55)" }}>
-          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}>
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}>
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-[16px] font-semibold">Nova atividade</h3>
               <button onClick={fecharNovo} style={{ color: p.textoSecundario }}><X size={20} /></button>
@@ -1794,7 +1794,7 @@ function PaginaAtividades({ usuario, p, tema }) {
       {/* Modal: detalhe antes/depois */}
       {detalhe && (
         <div className="fixed inset-0 z-[70] flex items-end justify-center sm:items-center" style={{ background: "rgba(0,0,0,0.55)" }}>
-          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}>
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}>
             <div className="mb-1 flex items-start justify-between gap-2">
               {editando ? (
                 <input
@@ -2028,8 +2028,8 @@ function PaginaPreventivas({ p, tema }) {
 
   return (
     <div className="pb-24">
-      <div className="sticky top-0 z-10 -mx-1 px-1 pb-3 pt-1" style={{ background: p.fundo }}>
-        <div className="flex items-center gap-2 rounded-2xl px-3.5 py-3" style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: "0 2px 10px rgba(0,0,0,0.05)" }}>
+      <div className="sticky top-0 z-10 -mx-1 px-1 pb-3 pt-1" style={{ background: p.fundoTranslucido, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}>
+        <div className="flex items-center gap-2 rounded-2xl px-3.5 py-3" style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: "0 2px 10px rgba(0,0,0,0.05)", backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro }}>
           <ScanLine size={18} color={tema.accent} />
           <input
             value={busca}
@@ -2079,8 +2079,8 @@ function PaginaPreventivas({ p, tema }) {
       </div>
 
       {aberta && (
-        <div className="fixed inset-0 z-[70] flex flex-col" style={{ background: p.fundo, color: p.texto }}>
-          <div className="shrink-0 px-4 pb-3 pt-4" style={{ background: p.superficie, borderBottom: `1px solid ${p.borda}` }}>
+        <div className="fixed inset-0 z-[70] flex flex-col" style={{ background: p.fundoGradiente, color: p.texto }}>
+          <div className="shrink-0 px-4 pb-3 pt-4" style={{ background: p.superficie, borderBottom: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}>
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px]">
@@ -2229,7 +2229,8 @@ function PaginaAdmin({ usuario, p, tema }) {
   }
 
   const campo = { background: p.superficieAlt, color: p.texto, border: `1px solid ${p.borda}` };
-  const cartao = { background: p.superficie, border: `1px solid ${p.borda}` };
+  // v16-glass — cartão de vidro fosco (o fundo translúcido vem de PALETA).
+  const cartao = { background: p.superficie, border: `1px solid ${p.borda}`, backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro };
 
   async function desbloquear() {
     setErro(null);
@@ -2814,7 +2815,7 @@ function PaginaAdmin({ usuario, p, tema }) {
       {/* confirmação de publicação */}
       {publicarAberto && (
         <div className="fixed inset-0 z-[80] flex items-end justify-center sm:items-center" style={{ background: "rgba(0,0,0,0.55)" }}>
-          <div className="w-full max-w-md rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}>
+          <div className="w-full max-w-md rounded-t-3xl p-5 sm:rounded-3xl" style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}>
             <h3 className="mb-2 text-[16px] font-semibold">Publicar {ROTINAS[tipo].label}?</h3>
             <p className="mb-3 text-[13px]" style={{ color: p.textoSecundario }}>
               Áreas: {base.areas.length} → {draft.areas.length} · Checks: {contarChecks(base)} → {contarChecks(draft)}. Todos os aparelhos passam a usar esta versão na próxima abertura do app. Você pode voltar a uma versão anterior pelo histórico.
@@ -2830,8 +2831,8 @@ function PaginaAdmin({ usuario, p, tema }) {
 
       {/* prévia para o técnico */}
       {previaAberta && draft && (
-        <div className="fixed inset-0 z-[80] flex flex-col" style={{ background: p.fundo, color: p.texto }}>
-          <div className="flex shrink-0 items-center justify-between px-4 py-3" style={{ background: p.superficie, borderBottom: `1px solid ${p.borda}` }}>
+        <div className="fixed inset-0 z-[80] flex flex-col" style={{ background: p.fundoGradiente, color: p.texto }}>
+          <div className="flex shrink-0 items-center justify-between px-4 py-3" style={{ background: p.superficie, borderBottom: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}>
             <span className="text-[14px] font-semibold">Prévia · {ROTINAS[tipo].label}</span>
             <button onClick={() => setPreviaAberta(false)} style={{ color: p.textoSecundario }}><X size={20} /></button>
           </div>
@@ -2905,6 +2906,8 @@ function MenuLateral({ aberto, onFechar, paginaAtual, onNavegar, usuario, tema, 
         style={{
           background: p.superficie,
           borderRight: `1px solid ${p.borda}`,
+          backdropFilter: p.vidroForte,
+          WebkitBackdropFilter: p.vidroForte,
           transform: aberto ? "translateX(0)" : "translateX(-100%)",
           transition: "transform 0.28s cubic-bezier(0.4,0,0.2,1)",
           boxShadow: aberto ? (p === PALETA.claro ? "8px 0 40px rgba(23,23,23,0.15)" : "8px 0 40px rgba(0,0,0,0.5)") : "none",
@@ -3115,7 +3118,7 @@ function TelaPerfil({ usuario, onAtualizarUsuario, tema, p, modoTema, onMudarMod
       {/* Avatar */}
       <div
         className="flex flex-col items-center gap-3 rounded-3xl p-6"
-        style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none" }}
+        style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none", backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro }}
       >
         <div className="relative">
           <div
@@ -3137,7 +3140,7 @@ function TelaPerfil({ usuario, onAtualizarUsuario, tema, p, modoTema, onMudarMod
       {metricas && (
         <div
           className="rounded-3xl p-5"
-          style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none" }}
+          style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none", backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro }}
         >
           <h3 className="mb-4 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
             Últimos 30 dias
@@ -3165,7 +3168,7 @@ function TelaPerfil({ usuario, onAtualizarUsuario, tema, p, modoTema, onMudarMod
       {metricas && (
         <div
           className="rounded-3xl p-5"
-          style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none" }}
+          style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none", backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro }}
         >
           <h3 className="mb-1 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
             Anomalias identificadas
@@ -3194,7 +3197,7 @@ function TelaPerfil({ usuario, onAtualizarUsuario, tema, p, modoTema, onMudarMod
       {/* Alterar senha */}
       <div
         className="rounded-3xl p-5"
-        style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none" }}
+        style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none", backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro }}
       >
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
@@ -3266,7 +3269,7 @@ function TelaPerfil({ usuario, onAtualizarUsuario, tema, p, modoTema, onMudarMod
       {/* Aparência */}
       <div
         className="rounded-3xl p-5"
-        style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none" }}
+        style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none", backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro }}
       >
         <h3 className="mb-4 text-[13px] font-semibold uppercase tracking-wider" style={{ color: p.textoTerciario }}>
           Aparência
@@ -3331,7 +3334,7 @@ function ModalEditarUsuario({ usuarioAlvo, onClose, onSalvo, tema, p }) {
     >
       <div
         className="w-full max-w-sm rounded-3xl p-6"
-        style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 16px 48px rgba(23,23,23,0.2)" : "none" }}
+        style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 16px 48px rgba(23,23,23,0.2)" : "none", backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-5 flex items-center justify-between">
@@ -3513,7 +3516,7 @@ function TelaDashboard({ tema, today, usuario, onEditarUsuario, refreshKey, p })
 
   const medalha = (pos) => pos === 0 ? "🥇" : pos === 1 ? "🥈" : pos === 2 ? "🥉" : null;
 
-  const cardStyle = { background: p.superficie, border: `1px solid ${p.borda}`, borderRadius: "24px", padding: "20px", boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none" };
+  const cardStyle = { background: p.superficie, border: `1px solid ${p.borda}`, borderRadius: "24px", padding: "20px", boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none", backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro };
 
   return (
     <div className="flex flex-col gap-4 pb-8">
@@ -4037,7 +4040,7 @@ function LoginModal({ onLogin, p, tema, precisaRecadastrar }) {
         style={{
           background: p.superficie,
           border: `1px solid ${p.borda}`,
-          boxShadow: p === PALETA.claro ? "0 24px 64px rgba(23,23,23,0.22)" : "0 32px 80px rgba(0,0,0,0.6)",
+          boxShadow: p === PALETA.claro ? "0 24px 64px rgba(23,23,23,0.22)" : "0 32px 80px rgba(0,0,0,0.6)", backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte,
           transform: animando ? "scale(0.92)" : "scale(1)",
           opacity: animando ? 0 : 1,
         }}
@@ -4704,7 +4707,7 @@ function ModalAtividadeNaoRotineira({ onClose, onConfirmar, tema, p, usuario, at
         style={{
           background: p.superficie,
           border: `1px solid ${p.borda}`,
-          boxShadow: p === PALETA.claro ? "0 -8px 40px rgba(23,23,23,0.18)" : "0 -8px 40px rgba(0,0,0,0.45)",
+          boxShadow: p === PALETA.claro ? "0 -8px 40px rgba(23,23,23,0.18)" : "0 -8px 40px rgba(0,0,0,0.45)", backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte,
           margin: "auto 12px",
           width: "calc(100% - 24px)",
           maxWidth: "480px",
@@ -4906,7 +4909,7 @@ function ModalAtividadeNaoRotineira({ onClose, onConfirmar, tema, p, usuario, at
           >
             <div
               className="w-full max-w-xs rounded-2xl p-5"
-              style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 12px 32px rgba(23,23,23,0.18)" : "none" }}
+              style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 12px 32px rgba(23,23,23,0.18)" : "none", backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}
             >
               <div className="mb-3 flex justify-center">
                 <div className="flex h-11 w-11 items-center justify-center rounded-2xl" style={{ background: "rgba(45,196,102,0.14)", color: "#25A855" }}>
@@ -5018,7 +5021,7 @@ function AreaModal({ area, status, onClose, onToggleItem, onChangeValor, onChang
         style={{
           background: p.superficie,
           border: `1px solid ${p.borda}`,
-          boxShadow: p === PALETA.claro ? "0 -8px 40px rgba(23,23,23,0.18)" : "0 -8px 40px rgba(0,0,0,0.45)",
+          boxShadow: p === PALETA.claro ? "0 -8px 40px rgba(23,23,23,0.18)" : "0 -8px 40px rgba(0,0,0,0.45)", backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte,
           margin: "auto 12px",
           width: "calc(100% - 24px)",
           maxWidth: "480px",
@@ -5263,7 +5266,7 @@ function AreaModal({ area, status, onClose, onToggleItem, onChangeValor, onChang
           >
             <div
               className="w-full max-w-xs rounded-2xl p-5"
-              style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 12px 32px rgba(23,23,23,0.18)" : "none" }}
+              style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 12px 32px rgba(23,23,23,0.18)" : "none", backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}
             >
               <div className="mb-3 flex justify-center">
                 <div
@@ -5338,7 +5341,7 @@ function ReportModal({ open, onClose, reportText, onSendWhatsapp, telefone, setT
         style={{
           background: p.superficie,
           border: `1px solid ${p.borda}`,
-          boxShadow: p === PALETA.claro ? "0 -8px 40px rgba(23,23,23,0.2)" : "0 -8px 40px rgba(0,0,0,0.5)",
+          boxShadow: p === PALETA.claro ? "0 -8px 40px rgba(23,23,23,0.2)" : "0 -8px 40px rgba(0,0,0,0.5)", backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte,
         }}
       >
         <div
@@ -5443,7 +5446,7 @@ function ResumoIaModal({ open, onClose, carregando, erro, texto, onTentarNovamen
         <div
           onClick={(e) => e.stopPropagation()}
           className="relative flex w-full flex-col overflow-hidden rounded-t-3xl sm:max-w-lg sm:rounded-3xl"
-          style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 -8px 40px rgba(23,23,23,0.2)" : "0 -8px 40px rgba(0,0,0,0.5)" }}
+          style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 -8px 40px rgba(23,23,23,0.2)" : "0 -8px 40px rgba(0,0,0,0.5)", backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}
         >
           <div className="flex items-center justify-between px-5 pb-4 pt-5" style={{ borderBottom: `1px solid ${p.borda}` }}>
             <div className="flex items-center gap-3">
@@ -6507,7 +6510,7 @@ ${reportText}`;
   return (
     <div
       className="relative min-h-full w-full"
-      style={{ background: p.fundo, fontFamily: "'Inter', -apple-system, sans-serif" }}
+      style={{ background: p.fundoGradiente, fontFamily: "'Inter', -apple-system, sans-serif" }}
     >
       {/* Modal de login */}
       {!usuario && <LoginModal onLogin={(u) => setUsuario(u)} p={p} tema={tema} precisaRecadastrar={precisaRecadastrar} />}
@@ -6628,7 +6631,7 @@ ${reportText}`;
         {/* Resumo do dia anterior (só no checklist) */}
         {/* v16-homologacao — selo do modo demonstração */}
         {DEMO_MODE && (
-          <div className="mb-4 rounded-xl px-3 py-2" style={{ background: tema.accentSoft, border: `1px solid ${tema.accentBorder}` }}>
+          <div className="mb-4 rounded-xl px-3 py-2" style={{ background: tema.accentSoft, border: `1px solid ${tema.accentBorder}`, backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro }}>
             <p className="text-[12px] font-medium" style={{ color: tema.accent }}>
               Modo demonstração — sem login. Os dados ficam só neste aparelho e não são sincronizados.
             </p>
@@ -6776,7 +6779,7 @@ ${reportText}`;
           {/* Painel de progresso geral */}
           <div
             className="mb-5 flex items-center gap-4 rounded-2xl p-4"
-            style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none" }}
+            style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 2px 8px rgba(23,23,23,0.06)" : "none", backdropFilter: p.vidro, WebkitBackdropFilter: p.vidro }}
           >
             <ProgressRing progress={overallProgress} size={56} stroke={5} color={tema.accent} track={p === PALETA.claro ? "rgba(23,23,23,0.08)" : "rgba(255,255,255,0.08)"} />
             <div className="flex-1">
@@ -6989,7 +6992,7 @@ ${reportText}`;
         >
           <div
             className="w-full max-w-md rounded-t-3xl p-6 sm:rounded-3xl"
-            style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}` }}
+            style={{ background: p.superficie, color: p.texto, border: `1px solid ${p.borda}`, backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-4 flex items-center justify-between">
@@ -7118,7 +7121,7 @@ ${reportText}`;
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-sm rounded-2xl p-5"
-            style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 16px 48px rgba(23,23,23,0.2)" : "none" }}
+            style={{ background: p.superficie, border: `1px solid ${p.borda}`, boxShadow: p === PALETA.claro ? "0 16px 48px rgba(23,23,23,0.2)" : "none", backdropFilter: p.vidroForte, WebkitBackdropFilter: p.vidroForte }}
           >
             <div className="mb-3 flex items-center gap-2.5">
               <div

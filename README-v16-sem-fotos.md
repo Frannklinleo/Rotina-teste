@@ -1,5 +1,34 @@
 # Rotina Diária de Manutenção — v16 sem fotos (cópia de trabalho, achatada)
 
+## v16-glass — vidro fosco, mesmo modelo
+
+Em 2026-12-04 o Leonardo pediu para manter o modelo dele e só deixar
+mais "clean" e bonito, com efeito glass. Nada de estrutura mudou: mesmas
+telas, mesma ordem (Hoje, abas Start up / Mecânica / Elétrica, cartões de
+área, Anomalias, Admin, Registro de atividades, Preventivas, Dashboard,
+menu inferior). O que mudou é só a roupagem:
+
+- Cartões, painéis, modais, barra inferior, menu lateral e cabeçalho fixo
+  viraram vidro fosco: fundo translúcido + `backdrop-filter: blur(18px)`
+  (cartões) ou `blur(24px)` (modais e barras), com `saturate` para a cor
+  não apagar.
+- O fundo do app virou um gradiente bem suave (claro e escuro), para o
+  vidro ter o que desfocar — sem ele o efeito não aparece.
+- Texto continua em cor sólida (secundário levemente mais escuro no claro,
+  0,66) para continuar legível sob luz forte; alvos de toque continuam
+  ≥ 44 px; estados marcado/pressionado não mudaram.
+- Tudo centralizado em `src/design-tokens.js` (PALETA: `superficie`,
+  `superficieAlt`, `fundoGradiente`, `fundoTranslucido`, `vidro`,
+  `vidroForte`, `sombraSuave/Flutuante/Barra`) e nas classes `.glass` /
+  `.glass-strong` de `src/index.css` — nenhuma cor nova espalhada no
+  código. O selo "Modo demonstração" continua visível em demo.
+- Nenhuma função mudou: sem fotos (zero "foto"/"photo" em `src/`), modo
+  demonstração, carrinhos da Área 7, tipos de campo do Admin, biblioteca
+  de preventivas, fila offline e login (quando demo desligado) intactos.
+
+Capturas da verificação do vidro em `verification-glass/` (Hoje, Área 7,
+Admin).
+
 > **Isto NÃO é a produção.** É a v16 com **todas as funções de foto removidas**,
 > achatada na raiz do repositório para a branch `homologacao` (a Vercel compila
 > o projeto Vite a partir da raiz). **Nada foi enviado para o GitHub, nada foi

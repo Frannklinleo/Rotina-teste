@@ -30,6 +30,11 @@ export default {
       minWidth: {
         touch: '44px',
       },
+      // v16-glass — desfoque do vidro (mesmos valores de GLASS).
+      backdropBlur: {
+        vidro: '18px',
+        vidroForte: '24px',
+      },
     },
   },
   plugins: [],
