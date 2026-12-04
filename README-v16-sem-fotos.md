@@ -69,6 +69,51 @@ não apenas escondido.
   `src/index.css` mudaram em relação à v16; `src/lib/`, `src/components/`,
   `package.json` e demais arquivos são idênticos aos da v16.
 
+## Modo demonstração — sem login (só para a homologação)
+
+A prévia da Vercel não tem as variáveis do Supabase, então o login do app
+falhava com "Não foi possível conectar ao servidor (Supabase não
+configurado…)". Para testar sem login, esta cópia ganhou um **modo
+demonstração**, ligado pela variável `VITE_DEMO_MODE=true`:
+
+- **Como ativar (Vercel):** no projeto `rotinadiariademanutencao`, em
+  *Settings → Environment Variables*, criar `VITE_DEMO_MODE` = `true`
+  **somente para o ambiente Preview** (nunca em Production) e fazer um novo
+  deploy da `homologacao`. Localmente: `VITE_DEMO_MODE=true npm run build`
+  (ou `.env` com a flag — ver `.env.example`).
+- **O que acontece com a flag ligada:** o app abre direto na tela Hoje, sem
+  o modal de login; entra como usuário fictício "Teste Demonstração"
+  (`DEMO_USUARIO`, em `src/config.js`); o botão "Sair da conta" some do
+  menu; e **nenhuma** chamada ao Supabase é feita (o `supaFetch` de
+  `src/lib/supabase.js` recusa antes de qualquer `fetch`). Um selo "Modo
+  demonstração" aparece no topo do app e no Admin.
+- **O que funciona (só local, neste aparelho):** checklists (salvos em
+  `localStorage`), anomalias (quadro + fluxo), seletor de carrinhos da
+  Área 7 (62 carros), Admin (abre **sem PIN** e cria campos dos 3 tipos —
+  checkbox, numérico com unidade e seleção — no rascunho local, visível na
+  prévia do Admin), Registro de atividades em texto (criar/editar/excluir,
+  guardado em `localStorage`, chave `atividades_demo_v1`), Hoje, Dashboard
+  e biblioteca de preventivas (exemplo genérico).
+- **O que NÃO funciona no modo demo:** login real, sincronização com o
+  Supabase, Dashboard com dados de outros usuários (mostra zeros — não há
+  servidor), publicação do Admin no servidor (o botão mostra o aviso e o
+  rascunho fica só local), histórico do Admin, resumo IA (mostra aviso),
+  alteração de PIN e edição de usuários (o PIN do demo não existe no
+  servidor). **Nada do que for feito em demo vai para o Supabase nem para
+  a produção.**
+- **Sem a flag (ou com `VITE_DEMO_MODE=false`):** o login é **exatamente
+  como antes** — modal de login + PIN de 4 dígitos via Supabase, Admin com
+  desbloqueio por PIN via RPC `admin_verificar`. **Nunca ative a flag em
+  produção nem junto com as chaves reais do Supabase** — ela desliga o
+  login e o PIN do Admin.
+- **Implementação (para revisão):** `src/config.js` (`DEMO_MODE`,
+  `DEMO_USUARIO`), `src/lib/supabase.js` (guarda no `supaFetch`),
+  `src/App.jsx` (usuário demo, sem tela inicial de login, sem validação de
+  sessão, `supaUpsertRegistro`/`supaRegistrarAnomalia`/`atualizarAnomaliaApp`
+  sem servidor, atividades em `localStorage`, Admin sem PIN e sem RPCs,
+  resumo IA e PIN do Perfil bloqueados em demo, "Sair" escondido) e
+  `src/main.jsx` (fila offline não sincroniza em demo).
+
 ## Estrutura desta cópia (achatada)
 
 O conteúdo de `app-vite/` está na raiz: `index.html`, `package.json`,
@@ -102,6 +147,35 @@ comentários/políticas — os buckets ficam sem uso depois desta remoção; fec
 ou remover as políticas deles é uma ação manual futura, fora desta cópia.
 
 ## Verificação (2026-12-04)
+
+### Modo demonstração (novo, 2026-12-04)
+
+- `VITE_DEMO_MODE=true npm run build` → **sucesso** (~7 s; só o aviso
+  pré-existente de chunk > 1200 kB). Build sem a flag também passa.
+- Teste Playwright (Chromium headless, prévia do `dist/` com demo ligado):
+  **26/26 checks, 0 erros de página/console** — Hoje abre sem modal de
+  login e sem erro de Supabase, selo "Modo demonstração" visível, "Olá,
+  Teste", "Faltam 59 de 59 itens hoje"; Área 7 com grade de 62 carrinhos,
+  lote de 2 carros (46, 47) com anomalia "Resíduos travando o rodízio"
+  confirmada, seleção limpa, 2/62 verificados e a anomalia presente no
+  quadro após navegar; Admin abre **sem PIN**, com o aviso do modo demo, e
+  cria 1 campo de cada tipo (checkbox, numérico, seleção — a área vai de 6
+  para 9 checks); atividade salva só em texto ("Atividade demo teste") e
+  aparece na lista; Dashboard abre.
+- Com demo **desligado** (build sem a flag): o modal de login aparece
+  exatamente como antes ("Bem-vindo de volta", LOGIN, SENHA (4 DÍGITOS),
+  Entrar, Primeiro acesso? Cadastrar) e o "Sair da conta" volta ao menu.
+- Durante a verificação foram achados e corrigidos 2 defeitos do modo
+  demo: (1) o efeito que busca anomalias/registros no servidor ao trocar
+  de página apagava as anomalias locais criadas no checklist — agora é
+  pulado em demo; (2) o modal de login não era o único caminho para a
+  tela de login — o "Sair da conta" também levava a ele, por isso o botão
+  fica escondido em demo. O restante das falhas vistas no caminho eram do
+  script de teste (seletores), não do app.
+- `grep -rniE "foto|photo" src/` continua **zero**. Nenhum segredo
+  adicionado; `.env.example` só tem placeholders e a flag documentada.
+
+### Verificação anterior (remoção de fotos)
 
 - `grep -rniE "foto|photo|image|camera|..." src/` → **zero ocorrências**.
   No resto da cópia, "foto" só aparece nos documentos (`ANALISE-v16.md`,

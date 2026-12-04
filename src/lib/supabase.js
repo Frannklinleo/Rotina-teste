@@ -3,9 +3,15 @@
 // Todas as chamadas passam por supaFetch, que falha de forma explícita
 // quando o Supabase não está configurado — o chamador decide se enfileira
 // offline (ver offlineQueue.js) em vez de engolir o erro.
-import { SUPA_URL, supaHeaders, isSupabaseConfigured } from '../config.js';
+import { SUPA_URL, supaHeaders, isSupabaseConfigured, DEMO_MODE } from '../config.js';
 
 export async function supaFetch(path, opts = {}) {
+  // v16-homologacao — modo demonstração: nenhuma chamada ao servidor é feita.
+  // (Os fluxos do app desviam antes de chegar aqui; este guarda é a rede de
+  // segurança para qualquer caminho que escape.)
+  if (DEMO_MODE) {
+    throw new Error('Modo demonstração: sem conexão com o servidor (dados só locais).');
+  }
   if (!isSupabaseConfigured) {
     throw new Error('Supabase não configurado — configure .env (ver README-v16.md).');
   }

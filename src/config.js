@@ -12,6 +12,29 @@
 export const SUPA_URL = import.meta.env.VITE_SUPABASE_URL || '';
 export const SUPA_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 
+// ---------------------------------------------------------------------------
+// v16-homologacao — Modo demonstração (VITE_DEMO_MODE=true).
+// Só para teste na prévia da homologação: o app abre direto, sem login,
+// com dados só locais (localStorage / IndexedDB) e sem nenhuma chamada ao
+// Supabase. NUNCA ative em produção: ele desliga o login (login + PIN de
+// 4 dígitos) e o desbloqueio do Admin por PIN. Sem a flag (ou com 'false'),
+// o comportamento de login é EXATAMENTE o de antes.
+// Ativação: variável de ambiente VITE_DEMO_MODE=true na Vercel, SOMENTE no
+// ambiente Preview (nunca em Production).
+// ---------------------------------------------------------------------------
+export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true';
+
+// Usuário fictício do modo demonstração. role "admin" para permitir testar
+// o painel Administração (criação de campos) na prévia, sem backend.
+export const DEMO_USUARIO = {
+  id: 'demo',
+  nome: 'Teste',
+  sobrenome: 'Demonstração',
+  login: 'demo',
+  email: null,
+  role: 'admin',
+};
+
 export const isSupabaseConfigured = Boolean(SUPA_URL && SUPA_KEY);
 
 if (!isSupabaseConfigured && typeof console !== 'undefined') {

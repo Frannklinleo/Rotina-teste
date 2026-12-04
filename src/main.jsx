@@ -4,6 +4,7 @@ import App from './App.jsx';
 import './index.css';
 import { processOfflineQueue } from './lib/offlineQueue.js';
 import { supaUpsertRegistro, supaRegistrarAnomalia, supaAtualizarAnomalia } from './lib/supabase.js';
+import { DEMO_MODE } from './config.js';
 
 // v15: entrada Vite (sem Babel-standalone). O App é o MaintenanceApp do v14,
 // migrado para módulo JSX.
@@ -25,6 +26,9 @@ if ('serviceWorker' in navigator) {
 
 // Sincroniza a fila offline quando a rede volta (Correção 3).
 async function sincronizarFila() {
+  // v16-homologacao — modo demonstração: não há servidor para onde enviar;
+  // a fila fica vazia (nada é enfileirado em demo) e nada é tentado.
+  if (DEMO_MODE) return;
   try {
     await processOfflineQueue({
       registro: (payload) => supaUpsertRegistro(payload),

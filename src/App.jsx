@@ -1,7 +1,7 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
 import * as LucideIcons from 'lucide-react';
 import { jsPDF } from 'jspdf';
-import { SUPA_URL, SUPA_KEY, isSupabaseConfigured } from './config.js';
+import { SUPA_URL, SUPA_KEY, isSupabaseConfigured, DEMO_MODE, DEMO_USUARIO } from './config.js';
 import { TOKENS, PALETA, TEMAS } from './design-tokens.js';
 import TodayScreen from './components/TodayScreen.jsx';
 import AnomalyBoard from './components/AnomalyBoard.jsx';
@@ -155,7 +155,11 @@ async function supaGarantirContaAuth(email, senhaInterna) {
 }
 
 // Upsert de um registro de área (por usuario_id + tipo_rotina + data + area_id)
+// v16-homologacao — modo demonstração: não tenta o servidor; o dado fica só
+// local (o estado do checklist já está salvo em localStorage). Retorna [] para
+// o chamador seguir como se a sincronização tivesse "ido" — sem banner de erro.
 async function supaUpsertRegistro(registro) {
+  if (DEMO_MODE) return [];
   const onConflict = "usuario_id,tipo_rotina,data,area_id";
   return supaFetch(`/registros_diarios?on_conflict=${onConflict}`, {
     method: "POST",
@@ -165,7 +169,10 @@ async function supaUpsertRegistro(registro) {
 }
 
 // Registra uma anomalia confirmada pelo usuário (pop-up Sim/Não na observação da área)
+// v16-homologacao — modo demonstração: a anomalia já está no estado local do
+// app (AnomalyBoard / Hoje); não tenta o servidor nem enfileira para envio.
 async function supaRegistrarAnomalia(anomalia) {
+  if (DEMO_MODE) return [];
   return supaFetch("/anomalias", {
     method: "POST",
     headers: { "Prefer": "return=representation" },
@@ -174,7 +181,13 @@ async function supaRegistrarAnomalia(anomalia) {
 }
 
 // v15 — atualização de anomalia (workflow). Offline: enfileira.
+// v16-homologacao — modo demonstração: aplica só no estado local, sem servidor
+// e sem enfileirar (não há para onde enviar).
 async function atualizarAnomaliaApp(id, patch) {
+  if (DEMO_MODE) {
+    setAnomaliasHoje((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
+    return null;
+  }
   try {
     const rows = await supaAtualizarAnomalia(id, patch);
     setAnomaliasHoje((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
@@ -1053,18 +1066,68 @@ function isoParaBR(iso) {
   const parte = String(iso).slice(0, 10).split("-");
   return parte.length === 3 ? `${parte[2]}/${parte[1]}/${parte[0]}` : iso;
 }
+// ---------------------------------------------------------------------------
+// v16-homologacao — Atividades em modo demonstração: sem servidor, as
+// atividades vivem só neste aparelho (localStorage, chave abaixo). O resto do
+// app (listar, criar, editar, excluir, PDF de texto) não muda — só a fonte.
+// ---------------------------------------------------------------------------
+const CHAVE_ATIVIDADES_DEMO = "atividades_demo_v1";
+function lerAtividadesDemo() {
+  try {
+    const lista = JSON.parse(localStorage.getItem(CHAVE_ATIVIDADES_DEMO) || "[]");
+    return Array.isArray(lista) ? lista : [];
+  } catch (_) {
+    return [];
+  }
+}
+function salvarAtividadesDemo(lista) {
+  try {
+    localStorage.setItem(CHAVE_ATIVIDADES_DEMO, JSON.stringify(lista));
+  } catch (_) {}
+}
+function ordenarAtividadesDemo(lista) {
+  return [...lista].sort((a, b) => {
+    const d = String(b.data || "").localeCompare(String(a.data || ""));
+    if (d !== 0) return d;
+    return String(b.criado_em || "").localeCompare(String(a.criado_em || ""));
+  });
+}
 async function supaListarAtividades() {
+  if (DEMO_MODE) return ordenarAtividadesDemo(lerAtividadesDemo());
   return supaFetch("/atividades_registro?select=*&order=data.desc,criado_em.desc&limit=300");
 }
 async function supaCriarAtividade(reg) {
+  if (DEMO_MODE) {
+    const nova = {
+      ...reg,
+      id: "demo-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+      criado_em: new Date().toISOString(),
+    };
+    const lista = lerAtividadesDemo();
+    lista.unshift(nova);
+    salvarAtividadesDemo(lista);
+    return nova;
+  }
   const r = await supaFetch("/atividades_registro", { method: "POST", body: JSON.stringify(reg) });
   return r && r[0];
 }
 async function supaAtualizarAtividade(id, campos) {
+  if (DEMO_MODE) {
+    const lista = lerAtividadesDemo();
+    const i = lista.findIndex((a) => a.id === id);
+    if (i < 0) return null;
+    lista[i] = { ...lista[i], ...campos };
+    salvarAtividadesDemo(lista);
+    return lista[i];
+  }
   const r = await supaFetch(`/atividades_registro?id=eq.${id}`, { method: "PATCH", body: JSON.stringify(campos) });
   return r && r[0];
 }
 async function supaExcluirAtividade(id) {
+  if (DEMO_MODE) {
+    salvarAtividadesDemo(lerAtividadesDemo().filter((a) => a.id !== id));
+    return true;
+  }
   return supaFetch(`/atividades_registro?id=eq.${id}`, { method: "DELETE" });
 }
 
@@ -2082,7 +2145,9 @@ function contarChecks(c) {
 
 function PaginaAdmin({ usuario, p, tema }) {
   const [pinDigitado, setPinDigitado] = useState("");
-  const [pinOk, setPinOk] = useState(null);
+  // v16-homologacao — modo demonstração: o desbloqueio por PIN (RPC no
+  // Supabase) é dispensado; o usuário demo já entra como admin.
+  const [pinOk, setPinOk] = useState(DEMO_MODE ? "demo" : null);
   const [verificando, setVerificando] = useState(false);
   const [linhas, setLinhas] = useState([]);
   const [carregando, setCarregando] = useState(true);
@@ -2109,6 +2174,14 @@ function PaginaAdmin({ usuario, p, tema }) {
   const [novaOpcao, setNovaOpcao] = useState("");
 
   async function carregar() {
+    // v16-homologacao — modo demonstração: sem servidor. As linhas ficam
+    // vazias e o Admin trabalha sobre as áreas fixas do app (base abaixo);
+    // o rascunho criado é guardado só neste aparelho (localStorage).
+    if (DEMO_MODE) {
+      setLinhas([]);
+      setCarregando(false);
+      return;
+    }
     setCarregando(true);
     setErro(null);
     try {
@@ -2263,6 +2336,13 @@ function PaginaAdmin({ usuario, p, tema }) {
   }
 
   async function salvarRascunho() {
+    // v16-homologacao — modo demonstração: o rascunho já é guardado
+    // automaticamente neste aparelho (localStorage, ver o useEffect do draft).
+    if (DEMO_MODE) {
+      setErro(null);
+      setMsg("Rascunho guardado neste aparelho (modo demonstração). Sem servidor, não há onde salvar na nuvem.");
+      return;
+    }
     setOcupado(true); setErro(null); setMsg(null);
     try {
       await adminSalvarRascunho(usuario.login, pinOk, tipo, draft);
@@ -2274,6 +2354,14 @@ function PaginaAdmin({ usuario, p, tema }) {
     setOcupado(false);
   }
   async function publicar() {
+    // v16-homologacao — modo demonstração: publicar precisa do servidor
+    // (RPC admin_publicar_config). O rascunho continua guardado localmente.
+    if (DEMO_MODE) {
+      setErro(null);
+      setMsg(null);
+      setErro("Publicação indisponível no modo demonstração — sem conexão com o servidor. O rascunho fica guardado neste aparelho e pode ser visto na prévia do Admin.");
+      return;
+    }
     setOcupado(true); setErro(null); setMsg(null);
     try {
       const versao = await adminPublicarConfig(usuario.login, pinOk, tipo, draft, nota.trim() || "Publicação pelo painel");
@@ -2288,6 +2376,10 @@ function PaginaAdmin({ usuario, p, tema }) {
     setOcupado(false);
   }
   async function abrirHistorico() {
+    if (DEMO_MODE) {
+      setErro("Histórico indisponível no modo demonstração — sem conexão com o servidor.");
+      return;
+    }
     setErro(null);
     try { setHistorico(await adminHistorico(tipo)); }
     catch (e) { setErro(e && e.message ? e.message : "Falha ao carregar o histórico."); }
@@ -2330,6 +2422,14 @@ function PaginaAdmin({ usuario, p, tema }) {
 
   return (
     <div className="pb-32">
+      {/* v16-homologacao — aviso do modo demonstração */}
+      {DEMO_MODE && (
+        <div className="mb-3 rounded-xl px-3 py-2" style={{ background: tema.accentSoft, border: `1px solid ${tema.accentBorder}` }}>
+          <p className="text-[12px] font-medium" style={{ color: tema.accent }}>
+            Modo demonstração — sem login e sem servidor. Os campos criados aqui ficam guardados só neste aparelho (rascunho local); a publicação no servidor não está disponível.
+          </p>
+        </div>
+      )}
       {/* seletor de rotina */}
       <div className="mb-3 flex gap-2">
         {["mecanica", "eletrica", "startup"].map((t) => (
@@ -2860,7 +2960,9 @@ function MenuLateral({ aberto, onFechar, paginaAtual, onNavegar, usuario, tema, 
 
         <div className="mx-4 mb-4 h-px" style={{ background: p.borda }} />
 
-        {/* Sair */}
+        {/* Sair — v16-homologacao: escondido no modo demonstração, porque
+            sair mostraria o modal de login (que o modo demo dispensa). */}
+        {!DEMO_MODE && (
         <div className="px-3 pb-3">
           {!confirmandoSaida ? (
             <button
@@ -2895,6 +2997,7 @@ function MenuLateral({ aberto, onFechar, paginaAtual, onNavegar, usuario, tema, 
             </div>
           )}
         </div>
+        )}
 
         {/* Versão */}
         <p className="px-5 pb-8 text-[11px]" style={{ color: p.textoTerciario }}>
@@ -2954,6 +3057,13 @@ function TelaPerfil({ usuario, onAtualizarUsuario, tema, p, modoTema, onMudarMod
 
   async function handleAlterarSenha() {
     setMsgSenha(null);
+
+    // v16-homologacao — modo demonstração: não há PIN real para alterar
+    // (o usuário demo não existe no servidor).
+    if (DEMO_MODE) {
+      setMsgSenha({ tipo: "erro", texto: "No modo demonstração não há PIN para alterar." });
+      return;
+    }
 
     if (novaSenha.length !== 4 || !/^\d{4}$/.test(novaSenha)) {
       setMsgSenha({ tipo: "erro", texto: "Nova senha deve ter 4 dígitos." }); return;
@@ -5441,7 +5551,9 @@ function MaintenanceApp() {
 
   // ── Navegação ─────────────────────────────────────────────────────────────
   const [pagina, setPagina] = useState("hoje"); // v15: hoje | checklist | perfil | dashboard | atividades | preventivas | admin | anomalias
-  const [telaInicial, setTelaInicial] = useState(true);
+  // v16-homologacao — modo demonstração: abre direto na Hoje, sem a tela
+  // inicial de escolha (que só aparece depois do login normal).
+  const [telaInicial, setTelaInicial] = useState(!DEMO_MODE);
   useEffect(() => {
     sincronizarConfigRotinas().catch((e) => {
       console.warn("Configuração das rotinas: mantida a versão já guardada neste aparelho.", e);
@@ -5456,6 +5568,10 @@ function MaintenanceApp() {
   const [usuariosLista, setUsuariosLista] = useState([]);
   useEffect(() => {
     if (pagina !== "hoje" && pagina !== "anomalias" && pagina !== "dashboard") return;
+    // v16-homologacao — modo demonstração: sem servidor, os dados locais
+    // (anomalias criadas no checklist, registros do dia) NÃO podem ser
+    // sobrescritos pelo resultado vazio da busca no servidor.
+    if (DEMO_MODE) return;
     let cancelado = false;
     (async () => {
       try {
@@ -5485,6 +5601,10 @@ function MaintenanceApp() {
     return () => window.removeEventListener("online", sync);
   }, []);
   const [usuario, setUsuario] = useState(() => {
+    // v16-homologacao — modo demonstração: entra direto como usuário demo,
+    // sem modal de login e sem nenhuma chamada ao Supabase. Sem a flag, o
+    // login é exatamente como antes (sessão salva ou modal de login + PIN).
+    if (DEMO_MODE) return DEMO_USUARIO;
     return JSON.parse(localStorage.getItem("usuario_sessao") || "null");
   });
 
@@ -5499,6 +5619,9 @@ function MaintenanceApp() {
   // desloga e sinaliza recadastro com aviso cordial, em vez de tela de login padrão.
   const [precisaRecadastrar, setPrecisaRecadastrar] = useState(false);
   useEffect(() => {
+    // v16-homologacao — modo demonstração: não valida sessão no servidor e
+    // nunca desloga o usuário demo.
+    if (DEMO_MODE) return;
     const versaoSalva = parseInt(localStorage.getItem("versao_cadastro") || "0", 10);
     if (!usuario) {
       // Sem sessão nenhuma: só marca a versão atual para não pedir recadastro de novo à toa
@@ -6094,6 +6217,14 @@ function MaintenanceApp() {
   // Envia o relatório bruto para a IA resumir em um texto curto, corrido,
   // destacando o que fugiu do padrão e mencionando o resto de forma breve.
   async function gerarResumoIA() {
+    // v16-homologacao — modo demonstração: o resumo IA usa a Edge Function
+    // do Supabase, que não existe sem servidor.
+    if (DEMO_MODE) {
+      setResumoIaOpen(true);
+      setResumoIaCarregando(false);
+      setResumoIaErro("O resumo IA não funciona no modo demonstração — ele precisa do servidor (Supabase).");
+      return;
+    }
     setResumoIaOpen(true);
     setResumoIaCarregando(true);
     setResumoIaErro(null);
@@ -6495,6 +6626,14 @@ ${reportText}`;
         </div>
 
         {/* Resumo do dia anterior (só no checklist) */}
+        {/* v16-homologacao — selo do modo demonstração */}
+        {DEMO_MODE && (
+          <div className="mb-4 rounded-xl px-3 py-2" style={{ background: tema.accentSoft, border: `1px solid ${tema.accentBorder}` }}>
+            <p className="text-[12px] font-medium" style={{ color: tema.accent }}>
+              Modo demonstração — sem login. Os dados ficam só neste aparelho e não são sincronizados.
+            </p>
+          </div>
+        )}
         {pagina === "checklist" && (resumoDiaAnterior.mecanica || resumoDiaAnterior.eletrica) && (
           <div
             className="mb-4 rounded-xl px-3 py-2"
